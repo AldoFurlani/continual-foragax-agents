@@ -19,9 +19,10 @@
 #   DQN.
 # - RTU-PPO: 6 per GPU, as in the sweep: it needs ~4.4 GiB of GPU memory per
 #   run and 18 per GPU died of RESOURCE_EXHAUSTED.
-# - Baselines are scripted and jitted: 15 vmapped runs per GPU. The three
-#   TimedMorel baselines plan a path every step and ran at ~710 steps/s, so
-#   10M steps take ~3.9h (they timed out at 3h); Random finishes well inside.
+# - Baselines run one process per run on CPU nodes, 16 per job, no GPU. The
+#   TimedMorel baselines plan a path every step with a loop over tiny arrays,
+#   which a GPU runs at ~710 steps/s for a 15-run batch (10M steps did not fit
+#   in 3h). On a laptop CPU one run does ~12,000 steps/s, so ~15 min for 10M.
 EVAL=experiments/E146-timed-morel/foragax
 
 for cond in ForagaxTimedMorel-v1-no-fog/17 ForagaxTimedMorel-v1-k1/5 ForagaxTimedMorel-v1-k1250/5 ForagaxTimedMorel-v1-fixed/5; do
@@ -49,6 +50,6 @@ done
 # Baselines do not depend on the sweep and can be submitted at any time.
 for cond in ForagaxTimedMorel-v1-no-fog ForagaxTimedMorel-v1-k1 ForagaxTimedMorel-v1-k1250 ForagaxTimedMorel-v1-fixed; do
     for alg in Random TimedMorel-Oysters-Only TimedMorel-Clock-Oracle TimedMorel-Oracle; do
-        python scripts/slurm.py --cluster clusters/vulcan-gpu-vmap-32G.json --tasks 15 --time 06:00:00 --runs 30 --force --entry src/continuing_main.py -e $EVAL/$cond/Baselines/$alg.json
+        python scripts/slurm.py --cluster clusters/vulcan-cpu.json --time 02:00:00 --runs 30 --force --entry src/continuing_main.py -e $EVAL/$cond/Baselines/$alg.json
     done
 done
