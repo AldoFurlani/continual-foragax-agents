@@ -1,6 +1,9 @@
 #!/bin/bash
 # Figures and tables for E145 on ForagaxBig-v5, across replay buffer sizes:
-# DQN, vanilla and + target offset, at 1K / 10K / 100K; DRQN at 1K / 100K.
+# DQN, vanilla and + target offset, at 1K / 10K / 100K; DRQN at 1K / 100K;
+# and, at 100K, DRQN's recurrent core: the GRU (trained window T=48 and 8),
+# real-time RTUs, and RTUs trained by T-BPTT at T = 48 and 8. Those figures show
+# whichever of the agents are in the parquet and are skipped until one is.
 #
 # Assumes process_data_job.sh has produced
 #   results/E145-buffer-size/foragax/ForagaxBig-v5/data.parquet
@@ -77,6 +80,25 @@ for alg in DQN_LN_HINT DQN_LN_HINT_TARGET; do
 done
 plot ForagaxBig-v5_DRQN_LN_HINT_reward ewm_reward_5 $(series DRQN_LN_HINT 1K 100K)
 plot ForagaxBig-v5_DRQN_LN_HINT_biome_rank ewm_biome_rank_5 $(series DRQN_LN_HINT 1K 100K)
+
+# DRQN's recurrent core at 100K. DRQN_LN_HINT_B100K is the GRU at T=48.
+present() {  # present <agents...> -> those with runs in the parquet, as series
+    $PY - "$CMP_PARQUET" "$@" <<'PYEOF'
+import sys
+import polars as pl
+
+have = set(pl.scan_parquet(sys.argv[1]).select(pl.col("alg").unique()).collect()["alg"])
+print(" ".join(f"{alg}:9" for alg in sys.argv[2:] if alg in have))
+PYEOF
+}
+RTU_SERIES=$(present DRQN-RTU-BPTT_T48_LN_HINT_B100K DRQN-RTU-BPTT_T8_LN_HINT_B100K DRQN-RTU_LN_HINT_B100K)
+if [ -n "$RTU_SERIES" ]; then
+    CORE_SERIES="DRQN_LN_HINT_B100K:9 $(present DRQN_T8_LN_HINT_B100K) $RTU_SERIES"
+    plot ForagaxBig-v5_DRQN_core_reward ewm_reward_5 $CORE_SERIES
+    plot ForagaxBig-v5_DRQN_core_biome_rank ewm_biome_rank_5 $CORE_SERIES
+else
+    echo "No RTU-DRQN runs in $CMP_PARQUET yet -- skipping the recurrent-core figures."
+fi
 
 # Last-1M reward / rank, collapsed seeds, selected hypers and DRQN delta_q.
 $PY $EXP/summary.py "$CMP_PARQUET"

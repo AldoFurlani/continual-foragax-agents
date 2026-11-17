@@ -8,6 +8,7 @@ import numpy as np
 
 import utils.hk as hku
 
+from algorithms.nn.rtus.linear_rtus import LinearRTUs
 from algorithms.nn.rtus.rtus import RTLRTUs
 import haiku.experimental.flax as hkflax
 
@@ -321,9 +322,13 @@ def buildFeatureNetwork(inputs: Tuple, params: Dict[str, Any], rng: Any):
             )
             return net(x, *args, **kwargs)
 
-        elif name == "ForagerRTUNetReLU":
-            # It uses initializer different from above
+        elif name in ("ForagerRTUNetReLU", "ForagerBPTTRTUNetReLU"):
+            # It uses initializer different from above.
+            # ForagerBPTTRTUNetReLU is the same network with the RTUs unrolled
+            # over the replayed sequence and trained by T-BPTT, instead of
+            # stepped one transition at a time with stored RTRL traces.
             net = ForagerRTUNetReLU(
+                bptt=name == "ForagerBPTTRTUNetReLU",
                 hidden=hidden,
                 d_hidden=d_hidden,
                 scalars=params["scalars"],
@@ -340,7 +345,7 @@ def buildFeatureNetwork(inputs: Tuple, params: Dict[str, Any], rng: Any):
                 use_layernorm=params.get("use_layernorm", False),
                 mlp=params.get("mlp", False),
                 activation=params.get("activation", "relu"),
-                name="ForagerRTUNetReLU",
+                name=name,
             )
             return net(x, *args, **kwargs)
 
@@ -524,6 +529,89 @@ class RTU(hk.Module):
         assert type(carry) is type(self.initial_state(1)), f"Expected carry type {type(self.initial_state(1))}, but got {type(carry)}"
         # Return both outputs and hidden states across the entire sequence.
         return output, carry, self.initial_state(1)
+
+class BPTTRTU(hk.Module):
+    """Linear RTUs unrolled over a sequence, for training by T-BPTT.
+
+    The same recurrence and parameterisation as the real-time `RTU` above, but
+    with no RTRL traces: gradients come from backprop through the unroll, so
+    the recurrent state is just the two RTU components. They are kept
+    concatenated in one [..., 2 * d_hidden] array, which gives this module
+    `GRU`'s interface and reset semantics and lets DRQN treat it as one.
+    """
+
+    def __init__(self, d_hidden: int, activation: str = "relu", name: str = ""):
+        super().__init__(name=name)
+        self.d_hidden = d_hidden
+        self.cell = hkflax.lift(
+            LinearRTUs(int(d_hidden), params_type="exp_exp", activation=activation),
+            name="lifted_rtu",
+        )
+
+    def initial_state(self, batch=1, length=1):
+        return jnp.zeros((batch, length, 2 * self.d_hidden))
+
+    def rtu_step(self, prev_state, inputs):
+        x_t, reset_t, carry_t = inputs
+        # At a reset the state entering the step is the one given for it.
+        prev_state = jnp.where(reset_t[:, None], carry_t, prev_state)
+        (c1, c2), output = self.cell(
+            (prev_state[:, : self.d_hidden], prev_state[:, self.d_hidden :]), x_t
+        )
+        next_state = jnp.concatenate([c1, c2], axis=-1)
+        return next_state, (output, next_state)
+
+    def __call__(
+        self,
+        x: jnp.ndarray,
+        reset: Optional[jnp.ndarray] = None,
+        carry: Optional[jnp.ndarray] = None,
+        is_target=False,
+    ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+        """
+        Args:
+          x: Input tensor with shape [N, T, F]
+          reset: Optional flags with shape [N, T] marking episode starts.
+          carry: The state entering each step, [N, T, 2 * d_hidden] (or
+                 [N, 2 * d_hidden] for T == 1). Only the first step's is used,
+                 plus -- for target calls -- those at resets.
+          is_target: Target calls keep the given carry at a reset, as `GRU` and
+                     `RTU` do; online calls restart from the zero state.
+
+        Returns:
+          outputs_sequence: [N, T, 2 * d_hidden] activated RTU features.
+          states_sequence: [N, T, 2 * d_hidden] state after each step.
+          initial_state: [1, 2 * d_hidden]
+        """
+        N, T, *_ = x.shape
+
+        if reset is None:
+            reset = jnp.zeros((N, T), dtype=bool)
+
+        if carry is None:
+            carry = self.initial_state(N, T)
+        elif len(carry.shape) < 3:
+            carry = carry[:, None, :]
+
+        if not is_target:
+            carry = jnp.where(reset[..., None], self.initial_state(N, T), carry)
+
+        # Scan over time with the batch axis kept inside each step.
+        _, (outputs, states) = hk.scan(
+            self.rtu_step,
+            carry[:, 0],
+            (
+                jnp.swapaxes(x, 0, 1),
+                jnp.swapaxes(reset, 0, 1),
+                jnp.swapaxes(carry, 0, 1),
+            ),
+        )
+        return (
+            jnp.swapaxes(outputs, 0, 1),
+            jnp.swapaxes(states, 0, 1),
+            self.initial_state(1, 1)[:, 0],
+        )
+
 
 class GRU(hk.Module):
     def __init__(
@@ -1042,7 +1130,7 @@ class ForagerGRUNetReLU(hk.Module):
         w_init = hk.initializers.Orthogonal(np.sqrt(2))
 
         if not mlp:
-            embedding = [hk.Conv2D(16, 3, 1, w_init=w_init, name="phi")]
+            embedding: List[Any] = [hk.Conv2D(16, 3, 1, w_init=w_init, name="phi")]
             if use_layernorm:
                 embedding.append(
                     hk.LayerNorm(axis=-1, create_scale=True, create_offset=True)
@@ -1054,7 +1142,7 @@ class ForagerGRUNetReLU(hk.Module):
 
         # Balanced mode: project vision and scalars to equal-sized embeddings
         if self.balanced:
-            vision_proj = [hk.Linear(self.hidden, w_init=w_init, name="vision_proj")]
+            vision_proj: List[Any] = [hk.Linear(self.hidden, w_init=w_init, name="vision_proj")]
             if use_layernorm:
                 vision_proj.append(
                     hk.LayerNorm(axis=-1, create_scale=True, create_offset=True)
@@ -1063,7 +1151,7 @@ class ForagerGRUNetReLU(hk.Module):
             self.vision_proj = hk.Sequential(vision_proj)
 
             if self.scalars > 0:
-                scalars_proj = [hk.Linear(self.hidden, w_init=w_init, name="scalars_proj")]
+                scalars_proj: List[Any] = [hk.Linear(self.hidden, w_init=w_init, name="scalars_proj")]
                 if use_layernorm:
                     scalars_proj.append(
                         hk.LayerNorm(axis=-1, create_scale=True, create_offset=True)
@@ -1210,6 +1298,7 @@ class ForagerRTUNetReLU(hk.Module):
         use_layernorm=False,
         mlp: bool = False,
         activation: str = "relu",
+        bptt: bool = False,
         name: str = "",
     ):
         super().__init__(name=name)
@@ -1231,11 +1320,14 @@ class ForagerRTUNetReLU(hk.Module):
         self.post_gru_layers = self.post_core_layers
         self.mlp = mlp
         self.activation = activation
+        # False: real-time RTUs, one step per call, RTRL traces in the carry.
+        # True: the RTUs are unrolled over the sequence and trained by BPTT.
+        self.bptt = bptt
         self.activation_fn = hku.crelu if activation == "crelu" else jax.nn.relu
         w_init = hk.initializers.Orthogonal(np.sqrt(2))
 
         if not mlp:
-            embedding = [hk.Conv2D(16, 3, 1, w_init=w_init, name="phi")]
+            embedding: List[Any] = [hk.Conv2D(16, 3, 1, w_init=w_init, name="phi")]
             if use_layernorm:
                 embedding.append(
                     hk.LayerNorm(axis=-1, create_scale=True, create_offset=True)
@@ -1247,7 +1339,7 @@ class ForagerRTUNetReLU(hk.Module):
 
         # Balanced mode: project vision and scalars to equal-sized embeddings
         if self.balanced:
-            vision_proj = [hk.Linear(self.hidden, w_init=w_init, name="vision_proj")]
+            vision_proj: List[Any] = [hk.Linear(self.hidden, w_init=w_init, name="vision_proj")]
             if use_layernorm:
                 vision_proj.append(
                     hk.LayerNorm(axis=-1, create_scale=True, create_offset=True)
@@ -1256,7 +1348,7 @@ class ForagerRTUNetReLU(hk.Module):
             self.vision_proj = hk.Sequential(vision_proj)
 
             if self.scalars > 0:
-                scalars_proj = [hk.Linear(self.hidden, w_init=w_init, name="scalars_proj")]
+                scalars_proj: List[Any] = [hk.Linear(self.hidden, w_init=w_init, name="scalars_proj")]
                 if use_layernorm:
                     scalars_proj.append(
                         hk.LayerNorm(axis=-1, create_scale=True, create_offset=True)
@@ -1315,7 +1407,10 @@ class ForagerRTUNetReLU(hk.Module):
 
         N, T, *feat = x.shape
 
-        assert T == 1, "RTU version only supports sequence length of 1 for now"
+        assert self.bptt or T == 1, (
+            "Real-time RTUs process one step per call; use ForagerBPTTRTUNetReLU "
+            "for sequences"
+        )
 
         if not self.mlp:
             x = jnp.reshape(x, (N * T, *feat))
@@ -1353,18 +1448,12 @@ class ForagerRTUNetReLU(hk.Module):
             if self.pre_core_layers > 0:
                 gru_in = self.pre_core_mlp(gru_in)
 
-            rtu = RTU(
-                hidden=gru_in.shape[-1],
-                d_hidden=self.d_hidden,
-                activation=self.activation,
-                name="rtu",
-            )
-            gru_out, states_sequence, initial_carry = rtu(
-                gru_in, reset, carry, is_target=is_target
+            gru_out, states_sequence, initial_carry = self._core(
+                gru_in, reset, carry, is_target
             )
 
             # Concat: vision + gru_out + skip(hint) + other_scalars
-            parts = [h, gru_out[:, None], hint]
+            parts = [h, gru_out, hint]
             if other is not None and self.other_scalars > 0:
                 parts.append(other)
             outputs_sequence = jnp.concatenate(parts, axis=-1)
@@ -1379,18 +1468,10 @@ class ForagerRTUNetReLU(hk.Module):
             else:
                 core_in = h
 
-            rtu = RTU(
-                hidden=core_in.shape[-1],
-                d_hidden=self.d_hidden,
-                activation=self.activation,
-                name="rtu",
+            outputs_sequence, states_sequence, initial_carry = self._core(
+                core_in, reset, carry, is_target
             )
-            outputs_sequence, states_sequence, initial_carry = rtu(
-                core_in, reset, carry, is_target=is_target
-            )
-            outputs_sequence = jnp.concatenate(
-                [outputs_sequence[:, None], core_in], axis=-1
-            )
+            outputs_sequence = jnp.concatenate([outputs_sequence, core_in], axis=-1)
 
         if self.post_core_layers > 0:
             outputs_sequence = self.post_core_mlp(outputs_sequence)
@@ -1399,6 +1480,22 @@ class ForagerRTUNetReLU(hk.Module):
 
         # Return both the GRU outputs and hidden states across the entire sequence along with initial hidden state
         return outputs_sequence, states_sequence, initial_carry
+
+    def _core(self, core_in, reset, carry, is_target):
+        """Run the recurrent core; outputs come back as [N, T, features]."""
+        if self.bptt:
+            rtu = BPTTRTU(self.d_hidden, activation=self.activation, name="rtu")
+            return rtu(core_in, reset, carry, is_target=is_target)
+
+        rtu = RTU(
+            hidden=core_in.shape[-1],
+            d_hidden=self.d_hidden,
+            activation=self.activation,
+            name="rtu",
+        )
+        output, states, initial_carry = rtu(core_in, reset, carry, is_target=is_target)
+        return output[:, None], states, initial_carry
+
 
 class ForagerAAGRUNetReLU(hk.Module):
     def __init__(self, hidden: int, actions: int, learn_initial_h=True, name: str = ""):
@@ -1711,7 +1808,7 @@ class ForagerNet(hk.Module):
 
         # Balanced mode: project vision and scalars to equal-sized embeddings
         if self.balanced:
-            vision_proj = [hk.Linear(self.hidden, w_init=w_init, name="vision_proj")]
+            vision_proj: List[Any] = [hk.Linear(self.hidden, w_init=w_init, name="vision_proj")]
             if use_layernorm:
                 vision_proj.append(
                     hk.LayerNorm(axis=-1, create_scale=True, create_offset=True)
@@ -1720,7 +1817,7 @@ class ForagerNet(hk.Module):
             self.vision_proj = hk.Sequential(vision_proj)
 
             if self.scalars > 0:
-                scalars_proj = [hk.Linear(self.hidden, w_init=w_init, name="scalars_proj")]
+                scalars_proj: List[Any] = [hk.Linear(self.hidden, w_init=w_init, name="scalars_proj")]
                 if use_layernorm:
                     scalars_proj.append(
                         hk.LayerNorm(axis=-1, create_scale=True, create_offset=True)
@@ -1803,6 +1900,7 @@ class ForagerNet(hk.Module):
                     scalars = jnp.zeros(x.shape[:-3] + (self.hidden,))
             elif scalars is None:
                 scalars = jnp.zeros(x.shape[:-3] + (self.scalars,))
+            assert scalars is not None
             h = jnp.concatenate([h, scalars], axis=-1)
 
         if hasattr(self, "core_mlp"):

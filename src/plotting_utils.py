@@ -158,6 +158,13 @@ LABEL_MAP: Dict[str, str] = {
     "DRQN_LN_HINT": "DRQN (CA)",
     "DRQN_LN_HINT_OFFSET": "DRQN (CA + Offsets)",
     "DRQN_LN_HINT_TARGET": "DRQN (CA + Target)",
+    "DQN_LN_HINT_B100K": "DQN (CA, 100K buffer)",
+    "DQN_LN_HINT_TARGET_B100K": "DQN (CA + Target, 100K buffer)",
+    "DRQN_LN_HINT_B100K": "DRQN (CA, 100K buffer)",
+    "DRQN_T8_LN_HINT_B100K": "DRQN (CA, T=8)",
+    "DRQN-RTU_LN_HINT_B100K": "RTU-DRQN (CA, real-time)",
+    "DRQN-RTU-BPTT_T8_LN_HINT_B100K": "RTU-DRQN (CA, T-BPTT T=8)",
+    "DRQN-RTU-BPTT_T48_LN_HINT_B100K": "RTU-DRQN (CA, T-BPTT T=48)",
     "DQN_reward_trace": "DQN Simple Memory",
     "DQN_Reset_Head": "DQN (Head Reset)",
     "DQN_Hare_and_Tortoise": "DQN (Hare & Tortoise)",
@@ -181,6 +188,9 @@ LABEL_MAP: Dict[str, str] = {
     "Search-Oracle": "Search (Oracle)",
     "Search-Oyster": "Search (Oyster)",
     "Search-9": "Search",
+    "TimedMorel-Oracle": "Oracle",
+    "TimedMorel-Clock-Oracle": "Clock Oracle",
+    "TimedMorel-Oysters-Only": "Oysters Only",
 }
 
 frozen_label_map = {}
