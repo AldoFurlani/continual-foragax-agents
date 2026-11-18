@@ -65,12 +65,12 @@
 #   The 8-per-GPU vulcan-gpu-mps-c8-16G.json is for the 10M evals, where E144
 #   hit host OOM on this profile.
 #
-# - DRQN-RTU runs one process per run on CPU nodes, 16 per job at 16G each, as
-#   E146's DRQN: its ~3.8 GB buffer does not fit an MPS slice of the GPU
-#   (~2% of it at 16 per GPU). Locally (M-series, one thread, the job's env) it
-#   took 2.8 ms/step, ~47 min per 1M, the same as the GRU DRQN there, and
-#   ~4.4 GB of host memory before the buffer is full. Not yet timed on vulcan,
-#   hence 12h; a sweep run that times out restarts from zero.
+# - DRQN-RTU runs one process per run on CPU nodes, 8 per job at 32G each: its
+#   ~3.8 GB buffer does not fit an MPS slice of the GPU (~2% of it at 16 per
+#   GPU). On vulcan a 1M run takes ~2h. 16G per run is not enough: at 15 runs
+#   per 240G job, every job used all 240G and had one run OOM-killed (140 of
+#   150 finished). Locally the peak was 7.2 GB with a full buffer, so the
+#   extra on vulcan is unexplained. 4h; a run that times out restarts from zero.
 # - DRQN-RTU-BPTT also runs one process per run on CPU nodes, 15 per job, at
 #   8G each: its buffer is the GRU's size (~2.5 GB of host memory locally).
 #   Locally, one thread: T=48 2.6 ms/step (~45 min per 1M), T=8 3.5 ms (~1h),
@@ -88,7 +88,7 @@ done
 # reaches the 1M checkpoint, so one that times out restarts from zero.
 python scripts/slurm.py --cluster clusters/vulcan-gpu-mps.json --time 24:00:00 --runs 10 --force --entry src/continuing_main.py -e $SWEEP/DRQN_LN_HINT_B100K.json
 
-python scripts/slurm.py --cluster clusters/vulcan-cpu-16G.json --time 12:00:00 --runs 10 --force --entry src/continuing_main.py -e $SWEEP/DRQN-RTU_LN_HINT_B100K.json
+python scripts/slurm.py --cluster clusters/vulcan-cpu-32G.json --time 04:00:00 --runs 10 --force --entry src/continuing_main.py -e $SWEEP/DRQN-RTU_LN_HINT_B100K.json
 
 # DRQN_T8 is not timed locally; expect about the RTU's T=8 step time.
 for alg in DRQN-RTU-BPTT_T8 DRQN-RTU-BPTT_T48 DRQN_T8; do

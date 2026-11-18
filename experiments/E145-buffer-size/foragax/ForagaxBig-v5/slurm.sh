@@ -36,14 +36,14 @@ done
 # resumes each unfinished run from its last checkpoint.
 python scripts/slurm.py --cluster clusters/vulcan-gpu-mps-c8-16G.json --time 36:00:00 --runs 30 --force --entry src/continuing_main.py -e $EVAL/DRQN_LN_HINT_B100K.json
 
-# DRQN-RTU: one process per run on CPU nodes, 16 per job at 16G each, as its
-# sweep (the ~3.8 GB buffer of stored RTU traces does not fit an MPS slice).
-# Set --time from what the sweep's 1M runs took on vulcan: 36h assumes under
-# ~3h per 1M (locally it was ~47 min). save_every 1M checkpoints the full
+# DRQN-RTU: one process per run on CPU nodes, 8 per job at 32G each, as its
+# sweep (the ~3.8 GB buffer of stored RTU traces does not fit an MPS slice,
+# and 16G per run was not enough on vulcan). The sweep's 1M runs took ~2h, so
+# a 10M run should take ~20h; 36h. save_every 1M checkpoints the full
 # agent state, so a job that times out resumes as DRQN's does -- but each
 # checkpoint holds the buffer, ~3.8 GB per run, ~115 GB for the 30 runs under
 # $SCRATCH/checkpoints.
-python scripts/slurm.py --cluster clusters/vulcan-cpu-16G.json --time 36:00:00 --runs 30 --force --entry src/continuing_main.py -e $EVAL/DRQN-RTU_LN_HINT_B100K.json
+python scripts/slurm.py --cluster clusters/vulcan-cpu-32G.json --time 36:00:00 --runs 30 --force --entry src/continuing_main.py -e $EVAL/DRQN-RTU_LN_HINT_B100K.json
 
 # DRQN-RTU-BPTT (T = 8, 48) and the GRU DRQN at T=8: CPU nodes as above, 16G each because a 10M run
 # holds a 1M chunk of logged data in host memory (the GRU DRQN's 10M runs hit
