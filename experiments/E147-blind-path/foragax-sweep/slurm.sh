@@ -1,0 +1,43 @@
+#!/bin/bash
+# Hyperparameter sweep for E147, the Blind Path benchmark, tuned at 200k steps
+# = 10% of the 2M eval, 10 seeds. Each condition is tuned on its own.
+#
+# One fixed morel in the fog (ForagaxBlindPath-v1, src/environments/BlindPath.py):
+# collecting it puts the agent back on the door cell, so each reward is a
+# one-way walk through cells that all look the same. No oysters, deathcaps or
+# clock. FOV 5.
+#
+# Conditions, one directory each (ForagaxBlindPath-v1-<condition>/5/<agent>.json),
+# written by make_configs.py. goal = cells in from the door, rows down:
+#   straight       4 in, 0 down   no turn: the sanity check        best 0.250
+#   near2          2 in, 2 down   in sight of the door the whole way    0.250
+#   turn2          4 in, 2 down   turn and 2 more cells, all blank      0.167
+#   turn4          4 in, 4 down   turn and 4 more cells, all blank      0.125
+#   moving-k1, -k10, -k1000       the morel moves every k collections
+#   <task>-no-fog  control: the morel is visible within the FOV
+#   <task>-pos     control: fog, plus the agent's position as input
+# ("best" is the best possible average reward, 1 / distance.)
+#
+# Agents, with E146's sweep configs (the paper's XFinal ones) unchanged outside
+# the environment block: DQN and ActorCriticMLP (PPO) have no memory; DRQN and
+# RealTimeActorCriticMLP (RTU-PPO) do.
+#
+# To run a subset: CONDITIONS="straight turn4" bash experiments/E147-blind-path/foragax-sweep/slurm.sh
+#
+# Packing is E146's, with shorter limits for the 5x shorter runs; nothing here
+# has been timed on the cluster yet. RTU-PPO stays at 6 per GPU (memory).
+# scripts/slurm.py is idempotent: re-run to fill seeds lost to OOM or timeout,
+# but only once the queue is empty.
+SWEEP=experiments/E147-blind-path/foragax-sweep
+: "${CONDITIONS:=straight near2 turn2 turn4 moving-k1 moving-k10 moving-k1000 turn2-no-fog turn2-pos turn4-no-fog turn4-pos moving-k10-no-fog moving-k10-pos}"
+
+for name in $CONDITIONS; do
+    cond=ForagaxBlindPath-v1-$name/5
+    python scripts/slurm.py --cluster clusters/vulcan-gpu-vmap-32G.json --tasks 256 --time 01:00:00 --runs 10 --force --entry src/continuing_main.py -e $SWEEP/$cond/DQN.json
+
+    python scripts/slurm.py --cluster clusters/vulcan-cpu.json --time 01:00:00 --runs 10 --force --entry src/continuing_main.py -e $SWEEP/$cond/DRQN.json
+
+    python scripts/slurm.py --cluster clusters/vulcan-gpu-vmap-32G.json --tasks 54 --time 01:00:00 --runs 10 --force --entry src/rtu_ppo.py -e $SWEEP/$cond/ActorCriticMLP.json
+
+    python scripts/slurm.py --cluster clusters/vulcan-gpu-vmap-32G.json --tasks 6 --time 01:00:00 --runs 10 --force --entry src/rtu_ppo.py -e $SWEEP/$cond/RealTimeActorCriticMLP.json
+done

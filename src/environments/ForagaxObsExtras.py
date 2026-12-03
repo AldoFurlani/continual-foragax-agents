@@ -31,6 +31,7 @@ from foragax.env import ForagaxEnv
 from foragax.registry import make as foragax_make
 from gymnax.environments import spaces
 
+from environments import BlindPath as blind_path
 from environments import TimedMorel as timed_morel
 
 
@@ -103,7 +104,9 @@ class ExtendedObsForagaxEnv(ForagaxEnv):
 def make(env_id, agent_channel=False, patch_offsets=False, target_offset=False, **kwargs):
     if env_id == timed_morel.ENV_ID:
         # Not in the released continual-foragax yet: use the local copy.
-        env = timed_morel.make(env_id, **kwargs)
+        env = cast(ForagaxEnv, timed_morel.make(env_id, **kwargs))
+    elif env_id == blind_path.ENV_ID:
+        env = cast(ForagaxEnv, blind_path.make(env_id, **kwargs))
     else:
         env = foragax_make(env_id, **kwargs)
     if not (agent_channel or patch_offsets or target_offset):
