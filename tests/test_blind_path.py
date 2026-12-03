@@ -170,3 +170,30 @@ def test_goal_moves_every_k_collections(k):
     for step in range(0, len(grid), 500):
         row, column = np.argwhere(grid[step] == MOREL_ID)[0]
         assert (column, row) == tuple(goals[step])
+
+
+@pytest.mark.parametrize("goal", [(6, 6), (12, 12)])
+def test_larger_fog(goal):
+    env = make(ENV_ID, fog_width=15, height=25, goal_in=goal[0], goal_down=goal[1])
+    params = env.default_params
+    obs, state = env.reset(jax.random.key(0), params)
+    assert obs.shape == (5, 5, 4)
+    grid = np.array(state.object_state.object_id)
+    assert grid.shape == (25, 32)
+    walls = np.zeros((25, 32), dtype=bool)
+    walls[:, [15, 31]] = True
+    walls[1, 15] = False
+    walls[1, 16] = True
+    np.testing.assert_array_equal(grid == WALL_ID, walls)
+    assert goal_cell(goal, 15, 25) == (15 - goal[0], 1 + goal[1])
+    assert tuple(int(v) for v in state.pos) == (15, 1)
+
+    laps = 5
+    _, (_, states, rewards, _) = rollout(env, walk(goal, laps))
+    rewards = np.array(rewards)
+    assert distance(goal, 25) == goal[0] + goal[1]
+    assert rewards.sum() == laps and len(rewards) == laps * distance(goal, 25)
+    assert (np.array(states.pos)[rewards > 0] == (15, 1)).all()
+
+    space = make(ENV_ID, fog_width=15, height=25, position_input=True).observation_space(params)
+    assert space.spaces["hint"].shape == (32 + 25,)

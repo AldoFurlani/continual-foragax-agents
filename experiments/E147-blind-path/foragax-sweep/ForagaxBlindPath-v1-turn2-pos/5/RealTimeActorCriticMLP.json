@@ -13,7 +13,8 @@
             "goal_down": 2
         },
         "experiment": {
-            "seed_offset": 1000000
+            "seed_offset": 1000000,
+            "r_stats_freq": 2048
         },
         "gamma": 0.99,
         "gae_lambda": 0.95,
