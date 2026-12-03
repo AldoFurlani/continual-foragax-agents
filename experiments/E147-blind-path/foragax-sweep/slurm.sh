@@ -48,7 +48,15 @@ for name in $CONDITIONS; do
 
     python scripts/slurm.py --cluster clusters/vulcan-gpu-vmap-32G.json --tasks 54 --time 01:00:00 --runs 10 --force --entry src/rtu_ppo.py -e $SWEEP/$cond/ActorCriticMLP.json
 
-    python scripts/slurm.py --cluster clusters/vulcan-gpu-vmap-32G.json --tasks 6 --time 01:00:00 --runs 10 --force --entry src/rtu_ppo.py -e $SWEEP/$cond/RealTimeActorCriticMLP.json
+    # RTU-PPO's GPU memory grows with its input size: ~4.4 GiB per run with no
+    # extra input, ~8 GiB with the 57 position inputs of the large fog (6 runs
+    # asked for 47.85 GiB and died of RESOURCE_EXHAUSTED; ~38 GiB is usable).
+    case $name in
+        long*-pos) rtu_tasks=3 ;;
+        *-pos) rtu_tasks=4 ;;
+        *) rtu_tasks=6 ;;
+    esac
+    python scripts/slurm.py --cluster clusters/vulcan-gpu-vmap-32G.json --tasks $rtu_tasks --time 01:00:00 --runs 10 --force --entry src/rtu_ppo.py -e $SWEEP/$cond/RealTimeActorCriticMLP.json
 
     for T in $WINDOWS; do
         python scripts/slurm.py --cluster clusters/vulcan-gpu-vmap-32G.json --tasks 50 --time 01:00:00 --runs 10 --force --entry src/rtu_ppo.py -e $SWEEP/$cond/BPTTActorCriticMLP_T$T.json
