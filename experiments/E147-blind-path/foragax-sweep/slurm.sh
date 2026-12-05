@@ -57,6 +57,10 @@ SWEEP=experiments/E147-blind-path/foragax-sweep
 : "${WINDOWS:=1 4 8 16 32}"
 : "${AUX=dr act}"
 
+# Write the auxiliary-loss configs of every plain agent whose hypers have been
+# selected since the last run (make_configs.py; it changes nothing else).
+python experiments/E147-blind-path/make_configs.py | grep "auxiliary-loss configs"
+
 for name in $CONDITIONS; do
     cond=ForagaxBlindPath-v1-$name/5
     python scripts/slurm.py --cluster clusters/vulcan-gpu-vmap-32G.json --tasks 256 --time 01:00:00 --runs 10 --force --entry src/continuing_main.py -e $SWEEP/$cond/DQN.json
