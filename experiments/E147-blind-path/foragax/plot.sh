@@ -8,11 +8,15 @@
 # METRICS:
 #   ewm_reward   the EWM over rewards with alpha 1e-3
 #   rtu_r_mean   mean eigenvalue magnitude of the RTU's recurrent matrix
-#   rtu_r_max    largest eigenvalue magnitude of it
 # Each RTU unit is a rotation scaled by r, so its two eigenvalues have
-# magnitude r; r near 1 is long memory (time constant -1 / ln r steps). Both
-# are over all units, actor and critic, logged every update, and plotted for
+# magnitude r; r near 1 is long memory (time constant -1 / ln r steps). It
+# is over all units, actor and critic, logged every update, and plotted for
 # the agents that have an RTU (RTU-PPO and the T-BPTT windows).
+#
+# Where the auxiliary-loss agents have been run (<RTU agent>-aux-dr, -aux-act)
+# there are two more figures per auxiliary loss, of the RTU agents with and
+# without it: the reward, and aux_loss (the auxiliary loss itself, which says
+# whether the RTU state came to hold the target).
 #
 # Assumes process_data_job.sh has produced
 #   results/E147-blind-path/foragax/<condition>/data.parquet
@@ -22,6 +26,7 @@
 set -e
 
 PY=.venv/bin/python
+OUT=experiments/E147-blind-path/foragax/plots
 RTU_AGENTS="RealTimeActorCriticMLP:5 BPTTActorCriticMLP_T1:5 BPTTActorCriticMLP_T4:5 \
     BPTTActorCriticMLP_T8:5 BPTTActorCriticMLP_T16:5 BPTTActorCriticMLP_T32:5"
 AGENTS="DQN:5 ActorCriticMLP:5 DRQN:5 RealTimeActorCriticMLP:5 \
@@ -35,11 +40,16 @@ best() {  # best <condition name> -> the best average reward, or nothing
         long12*) echo 0.0833 ;;
         long16*) echo 0.0625 ;;
         long24*) echo 0.0417 ;;
+        switch*) echo 0.0833 ;;  # for an agent that always knows the place
     esac
 }
 
-for name in straight near2 turn2 turn4 long12 long16 long24 moving-k1 moving-k10 moving-k1000 turn2-no-fog turn2-pos turn4-no-fog turn4-pos long12-no-fog long12-pos long16-no-fog long16-pos long24-no-fog long24-pos moving-k10-no-fog moving-k10-pos; do
+for name in straight near2 turn2 turn4 long12 long16 long24 moving-k1 moving-k10 moving-k1000 turn2-no-fog turn2-pos turn4-no-fog turn4-pos long12-no-fog long12-pos long16-no-fog long16-pos long24-no-fog long24-pos moving-k10-no-fog moving-k10-pos switch-k1 switch-k10 switch-k1000 switch-k10-no-fog switch-k10-pos; do
     dir=ForagaxBlindPath-v1-$name
+    if [ ! -f results/E147-blind-path/foragax/$dir/data.parquet ]; then
+        echo "SKIPPED, no data.parquet: $dir"
+        continue
+    fi
     series="$AGENTS"
     if [ -f experiments/E147-blind-path/foragax/$dir/Baselines/Random.json ]; then
         series="Random $AGENTS"
@@ -59,15 +69,49 @@ for name in straight near2 turn2 turn4 long12 long16 long24 moving-k1 moving-k10
         --horizontal-bars \
         "${lines[@]}"
 
-    for metric in rtu_r_mean rtu_r_max; do
+    $PY src/learning_curve.py experiments/E147-blind-path/foragax/$dir \
+        --metrics rtu_r_mean \
+        --filter-alg-apertures $RTU_AGENTS \
+        --end-frame 2000000 \
+        --xlim 0 2000000 \
+        --plot-name "${dir}_rtu_r_mean" \
+        --legend
+
+    # Collect the figures in one place: plots/<condition>/{reward,rtu_r_mean}.pdf
+    mkdir -p $OUT/$name
+
+    for aux in dr act; do
+        with_aux=$(for agent in $RTU_AGENTS; do echo "${agent%:5}-aux-$aux:5"; done)
+        if ! $PY -c "
+import sys, polars as pl
+algs = pl.scan_parquet(sys.argv[1]).select(pl.col('alg').unique()).collect()['alg']
+sys.exit(not any(str(a).endswith('-aux-' + sys.argv[2]) for a in algs))" \
+            results/E147-blind-path/foragax/$dir/data.parquet $aux; then
+            continue
+        fi
         $PY src/learning_curve.py experiments/E147-blind-path/foragax/$dir \
-            --metrics $metric \
-            --filter-alg-apertures $RTU_AGENTS \
+            --metrics ewm_reward \
+            --filter-alg-apertures $RTU_AGENTS $with_aux \
             --end-frame 2000000 \
             --xlim 0 2000000 \
-            --plot-name "${dir}_${metric}" \
+            --plot-name "${dir}_reward_aux_$aux" \
+            --legend-on-bar \
+            --plot-avg \
+            --horizontal-bars \
+            "${lines[@]}"
+        $PY src/learning_curve.py experiments/E147-blind-path/foragax/$dir \
+            --metrics aux_loss \
+            --filter-alg-apertures $with_aux \
+            --end-frame 2000000 \
+            --xlim 0 2000000 \
+            --plot-name "${dir}_aux_loss_$aux" \
             --legend
+        mv experiments/E147-blind-path/foragax/$dir/plots/${dir}_reward_aux_$aux.pdf $OUT/$name/reward_aux_$aux.pdf
+        mv experiments/E147-blind-path/foragax/$dir/plots/${dir}_aux_loss_$aux.pdf $OUT/$name/aux_loss_$aux.pdf
     done
+    mv experiments/E147-blind-path/foragax/$dir/plots/${dir}_reward.pdf $OUT/$name/reward.pdf
+    mv experiments/E147-blind-path/foragax/$dir/plots/${dir}_rtu_r_mean.pdf $OUT/$name/rtu_r_mean.pdf
+    rmdir "experiments/E147-blind-path/foragax/${dir:?}/plots" 2>/dev/null || true
 done
 
-echo "Done -> experiments/E147-blind-path/foragax/<condition>/plots/"
+echo "Done -> $OUT/<condition>/"

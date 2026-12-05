@@ -27,6 +27,10 @@ columns 0-6) with everything else taken out: no oysters, no deathcaps, no clock.
   is a hyperparameter sweep.)
 - ``goal_move_every`` moves the morel to another cell of the fog after that
   many collections, with no signal. 0 keeps it where it is.
+- ``goal_alt_in`` and ``goal_alt_down`` name a second place. With both set, the
+  morel does not move to a random cell but switches between its two places
+  (every ``goal_move_every`` collections), so the agent has to remember which
+  one is current, and to walk on to the other when a walk ends without reward.
 - ``position_input`` adds the agent's position to the observation (a one-hot
   column and a one-hot row), as the "hint" vector the agents already read.
   In a deterministic grid this is also what an exact count of the agent's own
@@ -104,6 +108,8 @@ class BlindPathForagaxEnv(ForagaxEnv):
         goal_in: int = 4,
         goal_down: int = 4,
         goal_move_every: int = 0,
+        goal_alt_in: Union[int, None] = None,
+        goal_alt_down: Union[int, None] = None,
         position_input: bool = False,
         teleport: bool = True,
         morel_reward: float = 1.0,
@@ -121,6 +127,19 @@ class BlindPathForagaxEnv(ForagaxEnv):
         self.world_height = height
         self.goal = goal
         self.goal_move_every = int(goal_move_every or 0)
+        if (goal_alt_in is None) != (goal_alt_down is None):
+            raise ValueError("Set both goal_alt_in and goal_alt_down, or neither")
+        self.goal_alt = None
+        if goal_alt_in is not None and goal_alt_down is not None:
+            self.goal_alt = (int(goal_alt_in), int(goal_alt_down))
+            if not 1 <= self.goal_alt[0] <= fog_width:
+                raise ValueError(
+                    f"The second goal must be 1 to {fog_width} cells in from the door"
+                )
+            if goal_cell(self.goal_alt, fog_width, height) == goal_cell(
+                goal, fog_width, height
+            ):
+                raise ValueError("The two goals are the same cell")
         self.position_input = position_input
         self.teleport = teleport
         door_column, wall_column = fog_width, 2 * fog_width + 1
@@ -194,7 +213,16 @@ class BlindPathForagaxEnv(ForagaxEnv):
         return grid.at[goal[1], goal[0]].set(jnp.array(MOREL_ID, dtype=ID_DTYPE))
 
     def _sample_goal(self, key: jax.Array, goal: jax.Array) -> jax.Array:
-        """A cell of the fog other than ``goal``, uniformly."""
+        """Where the morel moves to from ``goal``: its other place if it has
+        two, else a cell of the fog other than ``goal``, uniformly."""
+        if self.goal_alt is not None:
+            first, second = (
+                jnp.array(
+                    goal_cell(g, self.fog_width, self.world_height), dtype=jnp.int32
+                )
+                for g in (self.goal, self.goal_alt)
+            )
+            return jnp.where((goal == first).all(), second, first)
         cells = self.fog_width * self.world_height
         current = goal[1] * self.fog_width + goal[0]
         cell = jax.random.randint(key, (), 0, cells - 1)

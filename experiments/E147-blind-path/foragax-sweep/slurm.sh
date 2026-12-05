@@ -15,7 +15,11 @@
 #   turn4          4 in, 4 down   turn and 4 more cells, all blank      0.125
 #   long12, long16, long24        6+6, 8+8, 12+12, in a larger fog (15 x 25)
 #                                                    0.083, 0.063, 0.042
-#   moving-k1, -k10, -k1000       the morel moves every k collections
+#   moving-k1, -k10, -k1000       the morel moves every k collections, to a
+#                                 random cell of the (7 x 9) fog
+#   switch-k1, -k10, -k1000       the morel switches between two places every k
+#                                 collections: 6 in and 6 down, 6 in and 6 up
+#                                 (12 steps each, 15 x 25 fog)        0.083
 #   <task>-no-fog  control: the morel is visible within the FOV
 #   <task>-pos     control: fog, plus the agent's position as input
 # ("best" is the best possible average reward, 1 / distance.)
@@ -30,6 +34,18 @@
 # The RTU agents log rtu_r_mean and rtu_r_max every update: the mean and the
 # largest eigenvalue magnitude of the RTU's recurrent matrix.
 #
+# <RTU agent>-aux-dr and -aux-act are the RTU agents (RTU-PPO and the T-BPTT
+# windows) with an auxiliary loss on the RTU output, on the blind conditions
+# only (long*, switch-k*; AUX="dr act", AUX="" for none):
+#   dr   dead reckoning: predict the sum of the agent's own moves since its
+#        last reward
+#   act  past actions: predict the action taken 1, 2, 4, 8 and 16 steps ago
+# Neither uses the environment state (src/rtu_ppo.py, "Auxiliary losses").
+# Their other hypers are the ones selected for the plain agent on the same
+# condition; only the loss weight aux_coef is swept (0.01, 0.1, 1). So their
+# configs exist only once the plain agent has been through process_hypers.sh
+# and make_configs.py has been run again (see make_configs.py).
+#
 # To run a subset: CONDITIONS="straight turn4" bash experiments/E147-blind-path/foragax-sweep/slurm.sh
 #
 # Packing is E146's, with shorter limits for the 5x shorter runs; nothing here
@@ -37,8 +53,9 @@
 # scripts/slurm.py is idempotent: re-run to fill seeds lost to OOM or timeout,
 # but only once the queue is empty.
 SWEEP=experiments/E147-blind-path/foragax-sweep
-: "${CONDITIONS:=straight near2 turn2 turn4 long12 long16 long24 moving-k1 moving-k10 moving-k1000 turn2-no-fog turn2-pos turn4-no-fog turn4-pos long12-no-fog long12-pos long16-no-fog long16-pos long24-no-fog long24-pos moving-k10-no-fog moving-k10-pos}"
+: "${CONDITIONS:=straight near2 turn2 turn4 long12 long16 long24 moving-k1 moving-k10 moving-k1000 turn2-no-fog turn2-pos turn4-no-fog turn4-pos long12-no-fog long12-pos long16-no-fog long16-pos long24-no-fog long24-pos moving-k10-no-fog moving-k10-pos switch-k1 switch-k10 switch-k1000 switch-k10-no-fog switch-k10-pos}"
 : "${WINDOWS:=1 4 8 16 32}"
+: "${AUX=dr act}"
 
 for name in $CONDITIONS; do
     cond=ForagaxBlindPath-v1-$name/5
@@ -52,7 +69,7 @@ for name in $CONDITIONS; do
     # extra input, ~8 GiB with the 57 position inputs of the large fog (6 runs
     # asked for 47.85 GiB and died of RESOURCE_EXHAUSTED; ~38 GiB is usable).
     case $name in
-        long*-pos) rtu_tasks=3 ;;
+        long*-pos|switch*-pos) rtu_tasks=3 ;;
         *-pos) rtu_tasks=4 ;;
         *) rtu_tasks=6 ;;
     esac
@@ -60,5 +77,24 @@ for name in $CONDITIONS; do
 
     for T in $WINDOWS; do
         python scripts/slurm.py --cluster clusters/vulcan-gpu-vmap-32G.json --tasks 50 --time 01:00:00 --runs 10 --force --entry src/rtu_ppo.py -e $SWEEP/$cond/BPTTActorCriticMLP_T$T.json
+    done
+
+    # The auxiliary-loss agents: 3 settings (aux_coef) x 10 seeds each. Their
+    # configs are missing until the plain agent's hypers have been selected.
+    for aux in $AUX; do
+        config=$SWEEP/$cond/RealTimeActorCriticMLP-aux-$aux.json
+        if [ -f $config ]; then
+            python scripts/slurm.py --cluster clusters/vulcan-gpu-vmap-32G.json --tasks $rtu_tasks --time 01:00:00 --runs 10 --force --entry src/rtu_ppo.py -e $config
+        else
+            case $name in long*-*|switch*-*) ;; long*|switch*) echo "NO CONFIG YET (select the plain agent's hypers, then make_configs.py): $config" ;; esac
+        fi
+        for T in $WINDOWS; do
+            config=$SWEEP/$cond/BPTTActorCriticMLP_T$T-aux-$aux.json
+            if [ -f $config ]; then
+                python scripts/slurm.py --cluster clusters/vulcan-gpu-vmap-32G.json --tasks 50 --time 01:00:00 --runs 10 --force --entry src/rtu_ppo.py -e $config
+            else
+                case $name in long*-*|switch*-*) ;; long*|switch*) echo "NO CONFIG YET (select the plain agent's hypers, then make_configs.py): $config" ;; esac
+            fi
+        done
     done
 done

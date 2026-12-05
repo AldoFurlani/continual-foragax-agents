@@ -197,3 +197,50 @@ def test_larger_fog(goal):
 
     space = make(ENV_ID, fog_width=15, height=25, position_input=True).observation_space(params)
     assert space.spaces["hint"].shape == (32 + 25,)
+
+
+@pytest.mark.parametrize("k", [1, 3])
+def test_goal_switches_between_two_places(k):
+    first, second = (6, 6), (6, -6)
+    env = make(
+        ENV_ID,
+        fog_width=15,
+        height=25,
+        goal_in=first[0],
+        goal_down=first[1],
+        goal_alt_in=second[0],
+        goal_alt_down=second[1],
+        goal_move_every=k,
+    )
+    cells = [goal_cell(first, 15, 25), goal_cell(second, 15, 25)]
+    assert cells == [(9, 7), (9, 20)]
+    assert distance(first, 25) == distance(second, 25) == 12
+
+    # Walk to whichever place is current, knowing the schedule
+    to_first = [Actions.LEFT] * 6 + [Actions.DOWN] * 6
+    to_second = [Actions.LEFT] * 6 + [Actions.UP] * 6
+    laps = 4 * k
+    actions = []
+    for lap in range(laps):
+        actions += to_first if (lap // k) % 2 == 0 else to_second
+    _, (_, states, rewards, _) = rollout(env, jnp.array(actions, dtype=jnp.int32))
+    rewards, goals = np.array(rewards), np.array(states.goal)
+    assert rewards.sum() == laps and (rewards[11::12] == 1).all()
+    assert {tuple(g) for g in goals} == set(cells)
+    # After lap n the goal is the place of lap n + 1
+    for lap in range(laps):
+        expected = cells[((lap + 1) // k) % 2]
+        assert tuple(goals[12 * lap + 11]) == expected
+
+    # Walking to the wrong place pays nothing and moves nothing
+    wrong = jnp.array(to_second * 3, dtype=jnp.int32)
+    _, (_, states, rewards, _) = rollout(env, wrong)
+    assert np.array(rewards).sum() == 0
+    assert (np.array(states.goal) == cells[0]).all()
+
+
+def test_second_goal_needs_both_numbers():
+    with pytest.raises(ValueError):
+        make(ENV_ID, goal_alt_in=4)
+    with pytest.raises(ValueError):
+        make(ENV_ID, goal_in=4, goal_down=4, goal_alt_in=4, goal_alt_down=4)

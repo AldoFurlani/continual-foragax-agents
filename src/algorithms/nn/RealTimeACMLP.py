@@ -20,6 +20,10 @@ class RealTimeActorCriticMLP(nn.Module):
     use_sinusoidal_encoding: bool = False
     use_reward_trace: bool = False
     use_layernorm: bool = False
+    # Width of the auxiliary heads (0 = none): a linear read-out of each RTU's
+    # output, sown as actor_aux_out / critic_aux_out for the auxiliary loss in
+    # rtu_ppo.py. It does not feed the policy or the value.
+    aux_dim: int = 0
 
     def _sow_act(self, x, name, activation):
         """Apply the layer activation and sow the plasticity probe at the site
@@ -133,6 +137,18 @@ class RealTimeActorCriticMLP(nn.Module):
         # flax uses for scope tracking.
         self.sow("intermediates", "actor_rtu_out", actor_embedding)
         self.sow("intermediates", "critic_rtu_out", critic_embedding)
+        if self.aux_dim > 0:
+            for branch, embedding in (
+                ("actor", actor_embedding),
+                ("critic", critic_embedding),
+            ):
+                aux = nn.Dense(
+                    self.aux_dim,
+                    kernel_init=orthogonal(1.0),
+                    bias_init=constant(0.0),
+                    name=f"{branch}_aux",
+                )(embedding)
+                self.sow("intermediates", f"{branch}_aux_out", aux)
         actor_embedding = jnp.concatenate((actor_embedding, actor_embedding_skip), axis=-1)
         critic_embedding = jnp.concatenate((critic_embedding, critic_embedding_skip), axis=-1)
 

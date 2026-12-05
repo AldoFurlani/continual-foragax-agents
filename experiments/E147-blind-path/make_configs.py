@@ -7,6 +7,13 @@ a window of seq_len steps), one fixed window each. Run from the repo root:
     python experiments/E147-blind-path/make_configs.py
 The eval templates are written only if missing, so hypers already selected by
 foragax-sweep/hypers.py are not overwritten.
+
+The auxiliary-loss agents (<RTU agent>-aux-dr, -aux-act) are a second stage.
+Each takes the hypers selected for its plain agent on the same condition and
+sweeps only the loss weight, so its configs can be written only once
+foragax-sweep/process_hypers.sh has filled that plain agent's eval config.
+Run this script again then, where those eval configs are (on the cluster): it
+writes the auxiliary configs it can and lists the ones it is still waiting for.
 """
 
 import json
@@ -52,8 +59,25 @@ TASKS.update(
         "long24": {"goal_in": 12, "goal_down": 12, **LARGE},
     }
 )
+# The morel switches between two places, 12 steps from the door each (6 in and
+# 6 down, 6 in and 6 up), every k collections. A walk that ends without reward
+# says the morel is at the other place, 12 rows away (13 the other way round).
+SWITCH = {"goal_in": 6, "goal_down": 6, "goal_alt_in": 6, "goal_alt_down": -6, **LARGE}
+TASKS.update(
+    {
+        "switch-k1": {**SWITCH, "goal_move_every": 1},
+        "switch-k10": {**SWITCH, "goal_move_every": 10},
+        "switch-k1000": {**SWITCH, "goal_move_every": 1000},
+    }
+)
 # Tasks that also get the two controls: no fog, and fog + position input
-CONTROLLED = ["turn2", "turn4", "moving-k10", "long12", "long16", "long24"]
+CONTROLLED = ["turn2", "turn4", "moving-k10", "long12", "long16", "long24", "switch-k10"]
+
+# Auxiliary losses on the RTU output (src/rtu_ppo.py), for the RTU agents on
+# the blind conditions whose walks are long. Only the loss weight is swept.
+AUX_TASKS = {"dr": "dead_reckoning", "act": "past_actions"}
+AUX_COEFS = [0.01, 0.1, 1.0]
+AUX_CONDITIONS = ["long12", "long16", "long24", "switch-k1", "switch-k10", "switch-k1000"]
 
 CONDITIONS = {name: {"fog": True, **task} for name, task in TASKS.items()}
 for name in CONTROLLED:
@@ -84,6 +108,34 @@ def agent_configs():
         config["metaParameters"]["seq_len"] = window
         config["metaParameters"]["experiment"]["r_stats_freq"] = R_STATS_FREQ
         yield agent, config
+
+
+def swept(value):
+    """True if a config value still holds a sweep list."""
+    if isinstance(value, dict):
+        return any(swept(v) for v in value.values())
+    return isinstance(value, list)
+
+
+def aux_configs(condition):
+    """(agent name, sweep config) of every auxiliary-loss agent whose plain
+    agent has selected hypers on this condition, and the names of the rest."""
+    ready, waiting = [], []
+    directory = ROOT / "foragax" / f"{ENV_ID}-{condition}" / str(FOV)
+    for base, _ in agent_configs():
+        if not base.startswith(("RealTime", "BPTT")):
+            continue
+        for tag, task in AUX_TASKS.items():
+            agent = f"{base}-aux-{tag}"
+            config = json.loads((directory / f"{base}.json").read_text())
+            if swept(config["metaParameters"]):
+                waiting.append(agent)
+                continue
+            config["agent"] = agent
+            config["metaParameters"]["aux_task"] = task
+            config["metaParameters"]["aux_coef"] = AUX_COEFS
+            ready.append((agent, config))
+    return ready, waiting
 
 
 def write(path, config, overwrite=True):
@@ -127,6 +179,24 @@ def main():
                 },
             )
     print(" ".join(f"{ENV_ID}-{condition}" for condition in CONDITIONS))
+
+    for condition in AUX_CONDITIONS:
+        directory = f"{ENV_ID}-{condition}"
+        ready, waiting = aux_configs(condition)
+        for agent, config in ready:
+            config["total_steps"] = SWEEP_STEPS
+            config["metaParameters"]["experiment"]["seed_offset"] = 1_000_000
+            write(ROOT / "foragax-sweep" / directory / str(FOV) / f"{agent}.json", config)
+
+            config["total_steps"] = EVAL_STEPS
+            config["metaParameters"]["experiment"]["seed_offset"] = 0
+            write(
+                ROOT / "foragax" / directory / str(FOV) / f"{agent}.json",
+                config,
+                overwrite=False,
+            )
+        print(f"{condition}: {len(ready)} auxiliary-loss configs written", end="")
+        print(f", waiting for the plain agent's hypers: {' '.join(waiting)}" if waiting else "")
 
 
 if __name__ == "__main__":

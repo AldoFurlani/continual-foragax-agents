@@ -17,7 +17,11 @@
 #   turn4          4 in, 4 down   turn and 4 more cells, all blank      0.125
 #   long12, long16, long24        6+6, 8+8, 12+12, in a larger fog (15 x 25)
 #                                                    0.083, 0.063, 0.042
-#   moving-k1, -k10, -k1000       the morel moves every k collections
+#   moving-k1, -k10, -k1000       the morel moves every k collections, to a
+#                                 random cell of the (7 x 9) fog
+#   switch-k1, -k10, -k1000       the morel switches between two places every k
+#                                 collections: 6 in and 6 down, 6 in and 6 up
+#                                 (12 steps each, 15 x 25 fog)        0.083
 #   <task>-no-fog  control: the morel is visible within the FOV
 #   <task>-pos     control: fog, plus the agent's position as input
 # ("best" is the best possible average reward, 1 / distance.)
@@ -32,38 +36,79 @@
 # The RTU agents log rtu_r_mean and rtu_r_max every update: the mean and the
 # largest eigenvalue magnitude of the RTU's recurrent matrix.
 #
+# <RTU agent>-aux-dr and -aux-act are the RTU agents (RTU-PPO and the T-BPTT
+# windows) with an auxiliary loss on the RTU output, on the blind conditions
+# only (long*, switch-k*; AUX="dr act", AUX="" for none):
+#   dr   dead reckoning: predict the sum of the agent's own moves since its
+#        last reward
+#   act  past actions: predict the action taken 1, 2, 4, 8 and 16 steps ago
+# Neither uses the environment state (src/rtu_ppo.py, "Auxiliary losses").
+# Their other hypers are the ones selected for the plain agent on the same
+# condition; only the loss weight aux_coef is swept (0.01, 0.1, 1). So their
+# configs exist only once the plain agent has been through process_hypers.sh
+# and make_configs.py has been run again (see make_configs.py).
+#
 # To run a subset: CONDITIONS="straight turn4" bash experiments/E147-blind-path/foragax/slurm.sh
 #
 # Packing is E146's eval packing with limits scaled to 2M steps; not yet timed.
 # Random runs on CPU nodes, where a scripted agent is fast.
 EVAL=experiments/E147-blind-path/foragax
-: "${CONDITIONS:=straight near2 turn2 turn4 long12 long16 long24 moving-k1 moving-k10 moving-k1000 turn2-no-fog turn2-pos turn4-no-fog turn4-pos long12-no-fog long12-pos long16-no-fog long16-pos long24-no-fog long24-pos moving-k10-no-fog moving-k10-pos}"
+: "${CONDITIONS:=straight near2 turn2 turn4 long12 long16 long24 moving-k1 moving-k10 moving-k1000 turn2-no-fog turn2-pos turn4-no-fog turn4-pos long12-no-fog long12-pos long16-no-fog long16-pos long24-no-fog long24-pos moving-k10-no-fog moving-k10-pos switch-k1 switch-k10 switch-k1000 switch-k10-no-fog switch-k10-pos}"
 : "${WINDOWS:=1 4 8 16 32}"
+: "${AUX=dr act}"
+
+# An eval config that still holds sweep lists has had no hypers selected (its
+# sweep did not run or did not finish): submitting it would run every sweep
+# setting for 2M steps. Such configs are skipped.
+submit() {  # submit <config> <scripts/slurm.py arguments...>
+    local config=$1
+    shift
+    if [ ! -f "$config" ]; then
+        return  # an auxiliary-loss config that make_configs.py has not written
+    fi
+    if python -c "
+import json, sys
+def swept(x):
+    return isinstance(x, list) or (isinstance(x, dict) and any(swept(v) for v in x.values()))
+sys.exit(swept(json.load(open(sys.argv[1]))['metaParameters']))" "$config"; then
+        python scripts/slurm.py "$@" -e "$config"
+    else
+        echo "SKIPPED, no hypers selected yet: $config"
+    fi
+}
 
 for name in $CONDITIONS; do
     cond=ForagaxBlindPath-v1-$name
-    python scripts/slurm.py --cluster clusters/vulcan-gpu-vmap-32G.json --tasks 15 --time 03:00:00 --runs 30 --force --entry src/continuing_main.py -e $EVAL/$cond/5/DQN.json
+    submit $EVAL/$cond/5/DQN.json --cluster clusters/vulcan-gpu-vmap-32G.json --tasks 15 --time 03:00:00 --runs 30 --force --entry src/continuing_main.py
 
-    python scripts/slurm.py --cluster clusters/vulcan-cpu.json --time 06:00:00 --runs 30 --force --entry src/continuing_main.py -e $EVAL/$cond/5/DRQN.json
+    submit $EVAL/$cond/5/DRQN.json --cluster clusters/vulcan-cpu.json --time 06:00:00 --runs 30 --force --entry src/continuing_main.py
 
-    python scripts/slurm.py --cluster clusters/vulcan-gpu-vmap-32G.json --tasks 15 --time 02:00:00 --runs 30 --force --entry src/rtu_ppo.py -e $EVAL/$cond/5/ActorCriticMLP.json
+    submit $EVAL/$cond/5/ActorCriticMLP.json --cluster clusters/vulcan-gpu-vmap-32G.json --tasks 15 --time 02:00:00 --runs 30 --force --entry src/rtu_ppo.py
 
     # RTU-PPO's GPU memory grows with its input size: ~4.4 GiB per run with no
     # extra input, ~8 GiB with the 57 position inputs of the large fog (6 runs
     # asked for 47.85 GiB and died of RESOURCE_EXHAUSTED; ~38 GiB is usable).
     case $name in
-        long*-pos) rtu_tasks=3 ;;
+        long*-pos|switch*-pos) rtu_tasks=3 ;;
         *-pos) rtu_tasks=4 ;;
         *) rtu_tasks=6 ;;
     esac
-    python scripts/slurm.py --cluster clusters/vulcan-gpu-vmap-32G.json --tasks $rtu_tasks --time 03:00:00 --runs 30 --force --entry src/rtu_ppo.py -e $EVAL/$cond/5/RealTimeActorCriticMLP.json
+    submit $EVAL/$cond/5/RealTimeActorCriticMLP.json --cluster clusters/vulcan-gpu-vmap-32G.json --tasks $rtu_tasks --time 03:00:00 --runs 30 --force --entry src/rtu_ppo.py
 
     for T in $WINDOWS; do
-        python scripts/slurm.py --cluster clusters/vulcan-gpu-vmap-32G.json --tasks 15 --time 02:00:00 --runs 30 --force --entry src/rtu_ppo.py -e $EVAL/$cond/5/BPTTActorCriticMLP_T$T.json
+        submit $EVAL/$cond/5/BPTTActorCriticMLP_T$T.json --cluster clusters/vulcan-gpu-vmap-32G.json --tasks 15 --time 02:00:00 --runs 30 --force --entry src/rtu_ppo.py
+    done
+
+    # The auxiliary-loss agents (blind conditions only)
+    for aux in $AUX; do
+        submit $EVAL/$cond/5/RealTimeActorCriticMLP-aux-$aux.json --cluster clusters/vulcan-gpu-vmap-32G.json --tasks $rtu_tasks --time 03:00:00 --runs 30 --force --entry src/rtu_ppo.py
+        for T in $WINDOWS; do
+            submit $EVAL/$cond/5/BPTTActorCriticMLP_T$T-aux-$aux.json --cluster clusters/vulcan-gpu-vmap-32G.json --tasks 15 --time 02:00:00 --runs 30 --force --entry src/rtu_ppo.py
+        done
     done
 
     # Random does not depend on the sweep; the controls have no Random config.
     if [ -f $EVAL/$cond/Baselines/Random.json ]; then
-        python scripts/slurm.py --cluster clusters/vulcan-cpu.json --time 01:00:00 --runs 30 --force --entry src/continuing_main.py -e $EVAL/$cond/Baselines/Random.json
+        submit $EVAL/$cond/Baselines/Random.json --cluster clusters/vulcan-cpu.json --time 01:00:00 --runs 30 --force --entry src/continuing_main.py
     fi
 done

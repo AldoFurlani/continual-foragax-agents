@@ -101,6 +101,11 @@ class LogEnvState:
     returned_returns: float
     timestep: int
     frames: Any
+    # Running state behind the auxiliary targets (see _aux_target): the sum of
+    # the agent's own moves since its last positive reward, and its last
+    # AUX_HISTORY actions, newest first. Kept for every agent; it is tiny.
+    aux_disp: Any = None
+    aux_actions: Any = None
 
 
 @struct.dataclass
@@ -165,6 +170,9 @@ class TrainConfig:
     # Plasticity probes (effective rank / dormancy / saturation). Explicit on/off
     # flag; probing additionally requires a probe-instrumented class (_is_probed).
     compute_plasticity: bool = struct.field(pytree_node=False)
+    # Auxiliary loss on the RTU output ("none", "dead_reckoning" or
+    # "past_actions"; see _aux_target). Weighted by the dynamic `aux_coef`.
+    aux_task: str = struct.field(pytree_node=False)
     # ---- DYNAMIC (may vary per idx; arithmetic only) ----
     max_grad_norm: float
     l2_reg_pi: float
@@ -200,6 +208,7 @@ class TrainConfig:
     sp_interval: int = -1
     shrink_factor: float = 1.0
     noise_scale: float = 0.0
+    aux_coef: float = 0.0
 
 
 class GymnaxEnvState(struct.PyTreeNode):
@@ -613,7 +622,76 @@ def calculate_average_reward_gae(traj_batch, last_val, gamma, gae_lambda):
     return advantages, advantages + traj_batch.value
 
 
-@partial(jax.jit, static_argnums=(1, 9, 12))
+# ----------------------------------------------------------------------------
+# -- Auxiliary losses on the recurrent state --
+#
+# Both targets are built from the agent's own stream (its actions and its
+# rewards), never from the environment state, and neither is fed back to the
+# network as an input. A linear head on each RTU's output (actor and critic)
+# predicts the target; the loss is added to the PPO loss times `aux_coef`.
+#
+#   dead_reckoning  The sum of the agent's moves since its last positive
+#       reward, as (columns, rows) in units of AUX_DR_SCALE cells: where the
+#       agent would be, relative to where that reward left it, if every move
+#       succeeded. (It builds in that an action is a unit step; bumping a wall
+#       makes the sum drift from the true position, and it is clipped to
+#       +-AUX_DR_CLIP cells.) Smooth-L1 regression.
+#   past_actions    The action taken k steps ago, for each k in AUX_LAGS.
+#       Cross-entropy, averaged over the lags. Assumes nothing about what an
+#       action does. (The first AUX_HISTORY steps of a run see a history padded
+#       with action 0.)
+# ----------------------------------------------------------------------------
+AUX_TASKS = ("none", "dead_reckoning", "past_actions")
+AUX_DR_SCALE = 0.1
+AUX_DR_CLIP = 30.0
+AUX_LAGS = (1, 2, 4, 8, 16)
+AUX_HISTORY = max(AUX_LAGS)
+_NUM_ACTIONS = 4
+# foragax.env.DIRECTIONS: the (column, row) step of DOWN, RIGHT, UP, LEFT
+_ACTION_STEPS = jnp.array([[0, 1], [1, 0], [0, -1], [-1, 0]], dtype=jnp.float32)
+
+
+def _aux_dim(aux_task):
+    """Width of each auxiliary head."""
+    if aux_task == "dead_reckoning":
+        return 2
+    if aux_task == "past_actions":
+        return len(AUX_LAGS) * _NUM_ACTIONS
+    return 0
+
+
+def _aux_init():
+    """(aux_disp, aux_actions) at the start of a run."""
+    return jnp.zeros((2,), dtype=jnp.float32), jnp.zeros((AUX_HISTORY,), dtype=jnp.int32)
+
+
+def _aux_advance(aux_disp, timestep, last_action, last_reward):
+    """The move sum at the current step, given the action and reward that led
+    here. Zero at the first step of a run and after a positive reward."""
+    moved = aux_disp + _ACTION_STEPS[last_action]
+    return jnp.where((timestep == 0) | (last_reward > 0), 0.0, moved)
+
+
+def _aux_target(aux_task, aux_disp, aux_actions):
+    """The target stored with a transition, as a float vector."""
+    if aux_task == "dead_reckoning":
+        return jnp.clip(aux_disp, -AUX_DR_CLIP, AUX_DR_CLIP) * AUX_DR_SCALE
+    if aux_task == "past_actions":
+        return aux_actions[jnp.array(AUX_LAGS) - 1].astype(jnp.float32)
+    return jnp.zeros((1,), dtype=jnp.float32)
+
+
+def _aux_loss(aux_task, prediction, target):
+    """Mean auxiliary loss of one head. prediction: (N, _aux_dim), target: (N, _)."""
+    if aux_task == "dead_reckoning":
+        return optax.huber_loss(prediction, target, delta=1.0).mean()
+    logits = prediction.reshape((-1, len(AUX_LAGS), _NUM_ACTIONS))
+    return optax.softmax_cross_entropy_with_integer_labels(
+        logits, target.astype(jnp.int32)
+    ).mean()
+
+
+@partial(jax.jit, static_argnums=(1, 9, 12, 14))
 def loss_fn(
     params,
     agent_fn,
@@ -629,9 +707,25 @@ def loss_fn(
     l2_init_multipliers=None,
     use_spectral_reg=False,
     spectral_reg_multipliers=None,
+    aux_task="none",
+    aux_coef=0.0,
 ):
     rnn_in = traj_batch.obs
-    _, pi, value = agent_fn(params, init_hstate, rnn_in)
+    if aux_task == "none":
+        _, pi, value = agent_fn(params, init_hstate, rnn_in)
+        aux_loss = jnp.zeros((), dtype=jnp.float32)
+    else:
+        # The heads' outputs are sown, so that the network's return value (and
+        # every other caller of it) stays as it is.
+        (_, pi, value), sown = agent_fn(
+            params, init_hstate, rnn_in, mutable=["intermediates"]
+        )
+        target = traj_batch.info["aux_target"]
+        target = target.reshape((-1, target.shape[-1]))
+        aux_loss = 0.5 * sum(
+            _aux_loss(aux_task, sown["intermediates"][name][0], target)
+            for name in ("actor_aux_out", "critic_aux_out")
+        )
     log_prob = pi.log_prob(traj_batch.action)
     # CALCULATE VALUE LOSS
     value_pred_clipped = traj_batch.value + (value - traj_batch.value).clip(
@@ -656,6 +750,8 @@ def loss_fn(
     loss_actor = loss_actor.mean()
     entropy = pi.entropy().mean()
     total_loss = loss_actor + vf_coef * value_loss - ent_coef * entropy
+    if aux_task != "none":
+        total_loss = total_loss + aux_coef * aux_loss
 
     # L2-to-init regularisation (guard: compiled away when use_l2_init is False)
     if use_l2_init:
@@ -754,7 +850,7 @@ def loss_fn(
             lambda a, b: a + b, spectral_losses
         )
 
-    return total_loss, (value_loss, loss_actor, entropy)
+    return total_loss, (value_loss, loss_actor, entropy, aux_loss)
 
 
 @jax.jit
@@ -840,6 +936,12 @@ def env_step(runner_state, _):
         + (1.0 - config.reward_trace_decay) * last_reward
     )
     reward_trace_encoded = jnp.expand_dims(reward_trace, 0)
+    # Auxiliary target for this step, from the actions and rewards up to it
+    aux_disp = _aux_advance(
+        log_env_state.aux_disp, log_env_state.timestep, last_action, last_reward
+    )
+    aux_actions = log_env_state.aux_actions
+    aux_target = _aux_target(config.aux_task, aux_disp, aux_actions)
     last_obs_encoded = (
         obs_img,
         action_encoded,
@@ -864,7 +966,13 @@ def env_step(runner_state, _):
     frame = gymnax_state.cond_render(gymnax_state.to_render, gymnax_state.env_state)
 
     log_env_state = LogEnvState(
-        returned_returns=new_return, timestep=step, frames=log_env_state.frames
+        returned_returns=new_return,
+        timestep=step,
+        frames=log_env_state.frames,
+        aux_disp=aux_disp,
+        aux_actions=jnp.concatenate(
+            [action.reshape((1,)).astype(jnp.int32), aux_actions[:-1]]
+        ),
     )
 
     info["reward"] = reward
@@ -872,6 +980,7 @@ def env_step(runner_state, _):
     info["timestep"] = log_env_state.timestep
     info["pos"] = env_state.pos
     info["frame"] = frame
+    info["aux_target"] = aux_target
 
     ### Create transition
     transition = Transition(
@@ -935,6 +1044,8 @@ def update_minbatch(carry_in, batch_info):
         l2_init_multipliers,
         config.use_spectral_reg,
         spectral_reg_multipliers,
+        config.aux_task,
+        config.aux_coef,
     )
     # Per-layer grad norms on the RAW (pre-clip) gradient, before the optimizer
     # chain's clip_by_global_norm would cap l2 at max_grad_norm.
@@ -1140,7 +1251,14 @@ def experiment(rng, config: TrainConfig):
         )
     else:
         frames = jnp.zeros((0, *render_shape), dtype=jnp.uint8)
-    log_env_state = LogEnvState(returned_returns=0, timestep=0, frames=frames)
+    aux_disp, aux_actions = _aux_init()
+    log_env_state = LogEnvState(
+        returned_returns=0,
+        timestep=0,
+        frames=frames,
+        aux_disp=aux_disp,
+        aux_actions=aux_actions,
+    )
 
     def void_render(env_state):
         return jnp.zeros(render_shape, dtype=jnp.uint8)
@@ -1221,6 +1339,15 @@ def experiment(rng, config: TrainConfig):
     if _agent_class is RealTimeActorCriticMLP:
         kwargs["rtu_type"] = config.rtu_type
         kwargs["alpha"] = config.rtu_alpha
+    if config.aux_task not in AUX_TASKS:
+        raise ValueError(f"aux_task must be one of {AUX_TASKS}, not {config.aux_task!r}")
+    if config.aux_task != "none":
+        if _agent_class not in (RealTimeActorCriticMLP, BPTTActorCriticMLP):
+            raise NotImplementedError(
+                "aux_task is wired for RealTimeActorCriticMLP and "
+                "BPTTActorCriticMLP only."
+            )
+        kwargs["aux_dim"] = _aux_dim(config.aux_task)
     if _agent_class in (
         RealTimeActorCriticMLPStacked,
         BPTTActorCriticConvStacked,
@@ -1484,7 +1611,7 @@ def experiment(rng, config: TrainConfig):
     ### Experiment
     def _zero_loss_info(config: TrainConfig):
         zeros = jnp.zeros((config.epochs, config.num_mini_batch), dtype=jnp.float32)
-        return (zeros, (zeros, zeros, zeros))
+        return (zeros, (zeros, zeros, zeros, zeros))
 
     # Last-layer reset: reinitialize actor_mean and critic_value params + optimizer states.
     # The network is re-initialized from scratch with a fresh key; only the last-layer
@@ -1986,6 +2113,8 @@ def experiment(rng, config: TrainConfig):
             returned_returns=log_env_state.returned_returns,
             timestep=log_env_state.timestep,
             frames=frames,
+            aux_disp=log_env_state.aux_disp,
+            aux_actions=log_env_state.aux_actions,
         )
 
         # Rebuild env_step_state for next iteration
@@ -2050,6 +2179,7 @@ def experiment(rng, config: TrainConfig):
     value_loss = jnp.mean(loss_info[1][0], axis=(-1, -2))
     policy_loss = jnp.mean(loss_info[1][1], axis=(-1, -2))
     entropy = jnp.mean(loss_info[1][2], axis=(-1, -2))
+    aux_loss = jnp.mean(loss_info[1][3], axis=(-1, -2))
     # Average each per-layer norm over the rollout's (epochs, num_mini_batch)
     # updates -> one value per layer per norm per rollout.
     grad_norms = jax.tree_util.tree_map(
@@ -2082,7 +2212,7 @@ def experiment(rng, config: TrainConfig):
     return (
         rewards,
         pos,
-        (total_loss, (value_loss, policy_loss, entropy)),
+        (total_loss, (value_loss, policy_loss, entropy, aux_loss)),
         biome_id,
         object_collected_id,
         biome_regret,
@@ -2250,6 +2380,8 @@ def main():
             # T-BPTT window; 1 (no truncation window) for every non-BPTT agent,
             # which never reads it. Validated in experiment().
             seq_len=int(hypers.get("seq_len", 1)),
+            aux_task=str(hypers.get("aux_task", "none")),
+            aux_coef=float(hypers.get("aux_coef", 0.0)),
             gradient_clipping=bool(hypers["gradient_clipping"]),
             max_grad_norm=float(hypers["max_grad_norm"]),
             alpha_pi=float(hypers["optimizer_actor"]["alpha"]),
@@ -2386,7 +2518,7 @@ def main():
     (
         rewards,
         pos,
-        (total_loss, (value_loss, policy_loss, entropy)),
+        (total_loss, (value_loss, policy_loss, entropy, aux_loss)),
         biome_id,
         object_collected_id,
         biome_regret,
@@ -2431,6 +2563,7 @@ def main():
         run_value_loss = value_loss[i]
         run_policy_loss = policy_loss[i]
         run_entropy = entropy[i]
+        run_aux_loss = aux_loss[i]
         run_biome_id = biome_id[i]
         run_object_collected_id = object_collected_id[i]
         run_biome_regret = biome_regret[i]
@@ -2508,6 +2641,7 @@ def main():
             value_loss=run_value_loss,
             policy_loss=run_policy_loss,
             entropy=run_entropy,
+            aux_loss=run_aux_loss,
             biome_id=run_biome_id,
             object_collected_id=run_object_collected_id,
             biome_regret=run_biome_regret,
