@@ -48,6 +48,22 @@
 # configs exist only once the plain agent has been through process_hypers.sh
 # and make_configs.py has been run again (see make_configs.py).
 #
+# The frozen-RTU agents are RTU agents with RTU parameters left at their
+# initial values, actor and critic (freeze_rtu in src/rtu_ppo.py):
+#   <RTU agent>-frozen      all of them (r, theta and the input weights): the
+#                           RTU is a fixed random recurrence and only the
+#                           layers around it learn
+#   <RTU agent>-frozen-rec  only the decay r and rotation theta: the units'
+#                           time scales are fixed, their input weights learn
+# If one does as well as the plain agent, the plain agent did not need to
+# train what was frozen. RTU-PPO and the T-BPTT windows 1 and 32, on long12,
+# long16, long24 and switch-k10. They have no sweep: each runs the eval at the
+# hypers selected for its plain agent on the same condition, with the same
+# seeds (make_configs.py copies them once process_hypers.sh has run).
+# To run them alone:
+#   CONDITIONS="long12 long16 long24 switch-k10" ONLY_FROZEN=1 bash experiments/E147-blind-path/foragax/slurm.sh
+# (FROZEN="" for none of them.)
+#
 # To run a subset: CONDITIONS="straight turn4" bash experiments/E147-blind-path/foragax/slurm.sh
 #
 # Packing is E146's eval packing with limits scaled to 2M steps; not yet timed.
@@ -56,6 +72,12 @@ EVAL=experiments/E147-blind-path/foragax
 : "${CONDITIONS:=straight near2 turn2 turn4 long12 long16 long24 moving-k1 moving-k10 moving-k1000 turn2-no-fog turn2-pos turn4-no-fog turn4-pos long12-no-fog long12-pos long16-no-fog long16-pos long24-no-fog long24-pos moving-k10-no-fog moving-k10-pos switch-k1 switch-k10 switch-k1000 switch-k10-no-fog switch-k10-pos}"
 : "${WINDOWS:=1 4 8 16 32}"
 : "${AUX=dr act}"
+: "${FROZEN=RealTimeActorCriticMLP BPTTActorCriticMLP_T1 BPTTActorCriticMLP_T32}"
+: "${ONLY_FROZEN=}"
+
+# Write the frozen-RTU configs of every plain agent whose hypers have been
+# selected (make_configs.py; it overwrites no other eval config).
+python experiments/E147-blind-path/make_configs.py | grep "frozen-RTU configs"
 
 # An eval config that still holds sweep lists has had no hypers selected (its
 # sweep did not run or did not finish): submitting it would run every sweep
@@ -77,8 +99,25 @@ sys.exit(swept(json.load(open(sys.argv[1]))['metaParameters']))" "$config"; then
     fi
 }
 
+# The frozen-RTU agents (configs only on long12, long16, long24, switch-k10)
+submit_frozen() {  # submit_frozen <condition directory> <RTU-PPO runs per GPU>
+    local agent tag
+    for agent in $FROZEN; do
+        for tag in frozen frozen-rec; do
+            case $agent in
+                RealTime*) submit $EVAL/$1/5/$agent-$tag.json --cluster clusters/vulcan-gpu-vmap-32G.json --tasks $2 --time 03:00:00 --runs 30 --force --entry src/rtu_ppo.py ;;
+                *) submit $EVAL/$1/5/$agent-$tag.json --cluster clusters/vulcan-gpu-vmap-32G.json --tasks 15 --time 02:00:00 --runs 30 --force --entry src/rtu_ppo.py ;;
+            esac
+        done
+    done
+}
+
 for name in $CONDITIONS; do
     cond=ForagaxBlindPath-v1-$name
+    if [ -n "$ONLY_FROZEN" ]; then
+        submit_frozen $cond 6  # no frozen agent on a -pos condition
+        continue
+    fi
     submit $EVAL/$cond/5/DQN.json --cluster clusters/vulcan-gpu-vmap-32G.json --tasks 15 --time 03:00:00 --runs 30 --force --entry src/continuing_main.py
 
     submit $EVAL/$cond/5/DRQN.json --cluster clusters/vulcan-cpu.json --time 06:00:00 --runs 30 --force --entry src/continuing_main.py
@@ -98,6 +137,8 @@ for name in $CONDITIONS; do
     for T in $WINDOWS; do
         submit $EVAL/$cond/5/BPTTActorCriticMLP_T$T.json --cluster clusters/vulcan-gpu-vmap-32G.json --tasks 15 --time 02:00:00 --runs 30 --force --entry src/rtu_ppo.py
     done
+
+    submit_frozen $cond $rtu_tasks
 
     # The auxiliary-loss agents (blind conditions only)
     for aux in $AUX; do

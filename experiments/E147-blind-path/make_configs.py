@@ -14,6 +14,14 @@ sweeps only the loss weight, so its configs can be written only once
 foragax-sweep/process_hypers.sh has filled that plain agent's eval config.
 Run this script again then, where those eval configs are (on the cluster): it
 writes the auxiliary configs it can and lists the ones it is still waiting for.
+
+The frozen-RTU agents are the RTU agents with RTU parameters left at their
+initial values (freeze_rtu in src/rtu_ppo.py): all of them (<RTU agent>-frozen)
+or only the decay r and rotation theta (<RTU agent>-frozen-rec). They have no
+sweep: each is evaluated at the hypers selected for its plain agent on the same
+condition, with the same seeds, so the two differ only in what the optimizer
+may change. Like the auxiliary configs, theirs are written once the plain
+agent's eval config has been filled, by running this script again.
 """
 
 import json
@@ -79,6 +87,16 @@ AUX_TASKS = {"dr": "dead_reckoning", "act": "past_actions"}
 AUX_COEFS = [0.01, 0.1, 1.0]
 AUX_CONDITIONS = ["long12", "long16", "long24", "switch-k1", "switch-k10", "switch-k1000"]
 
+# Frozen RTU: does the agent need to train its recurrence at all? On the blind
+# conditions with long walks; long24 is kept although PPO without an RTU also
+# reaches it (its goal, like long12's and long16's, is on the door's diagonal).
+# Agent suffix -> freeze_rtu: "all" leaves the RTU a fixed random recurrence;
+# "recurrence" fixes only r and theta, so the units' time scales stay as
+# initialised while the input weights (what is written into them) still learn.
+FROZEN_MODES = {"frozen": "all", "frozen-rec": "recurrence"}
+FROZEN_AGENTS = ["RealTimeActorCriticMLP", "BPTTActorCriticMLP_T1", "BPTTActorCriticMLP_T32"]
+FROZEN_CONDITIONS = ["long12", "long16", "long24", "switch-k10"]
+
 CONDITIONS = {name: {"fog": True, **task} for name, task in TASKS.items()}
 for name in CONTROLLED:
     CONDITIONS[f"{name}-no-fog"] = {"fog": False, **TASKS[name]}
@@ -115,6 +133,25 @@ def swept(value):
     if isinstance(value, dict):
         return any(swept(v) for v in value.values())
     return isinstance(value, list)
+
+
+def frozen_configs(condition):
+    """(agent name, eval config) of every frozen-RTU agent whose plain agent
+    has selected hypers on this condition, and the names of the rest. The
+    config is the plain agent's eval config plus freeze_rtu."""
+    ready, waiting = [], []
+    directory = ROOT / "foragax" / f"{ENV_ID}-{condition}" / str(FOV)
+    for base in FROZEN_AGENTS:
+        for tag, mode in FROZEN_MODES.items():
+            agent = f"{base}-{tag}"
+            config = json.loads((directory / f"{base}.json").read_text())
+            if swept(config["metaParameters"]):
+                waiting.append(agent)
+                continue
+            config["agent"] = agent
+            config["metaParameters"]["freeze_rtu"] = mode
+            ready.append((agent, config))
+    return ready, waiting
 
 
 def aux_configs(condition):
@@ -196,6 +233,15 @@ def main():
                 overwrite=False,
             )
         print(f"{condition}: {len(ready)} auxiliary-loss configs written", end="")
+        print(f", waiting for the plain agent's hypers: {' '.join(waiting)}" if waiting else "")
+
+    # No sweep: the eval config only, rewritten every time so that it follows
+    # the plain agent's selected hypers.
+    for condition in FROZEN_CONDITIONS:
+        ready, waiting = frozen_configs(condition)
+        for agent, config in ready:
+            write(ROOT / "foragax" / f"{ENV_ID}-{condition}" / str(FOV) / f"{agent}.json", config)
+        print(f"{condition}: {len(ready)} frozen-RTU configs written", end="")
         print(f", waiting for the plain agent's hypers: {' '.join(waiting)}" if waiting else "")
 
 

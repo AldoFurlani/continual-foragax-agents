@@ -46,6 +46,19 @@
 # configs exist only once the plain agent has been through process_hypers.sh
 # and make_configs.py has been run again (see make_configs.py).
 #
+# The frozen-RTU agents are RTU agents with RTU parameters left at their
+# initial values, actor and critic (freeze_rtu in src/rtu_ppo.py):
+#   <RTU agent>-frozen      all of them (r, theta and the input weights): the
+#                           RTU is a fixed random recurrence and only the
+#                           layers around it learn
+#   <RTU agent>-frozen-rec  only the decay r and rotation theta: the units'
+#                           time scales are fixed, their input weights learn
+# If one does as well as the plain agent, the plain agent did not need to
+# train what was frozen. RTU-PPO and the T-BPTT windows 1 and 32, on long12,
+# long16, long24 and switch-k10. They have no sweep: each runs the eval at the
+# hypers selected for its plain agent on the same condition, with the same
+# seeds (make_configs.py copies them once process_hypers.sh has run).
+#
 # To run a subset: CONDITIONS="straight turn4" bash experiments/E147-blind-path/foragax-sweep/slurm.sh
 #
 # Packing is E146's, with shorter limits for the 5x shorter runs; nothing here

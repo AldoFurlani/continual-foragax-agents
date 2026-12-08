@@ -173,6 +173,12 @@ class TrainConfig:
     # Auxiliary loss on the RTU output ("none", "dead_reckoning" or
     # "past_actions"; see _aux_target). Weighted by the dynamic `aux_coef`.
     aux_task: str = struct.field(pytree_node=False)
+    # RTU parameters left at their initial values, actor and critic (FREEZE_RTU):
+    #   "all"         r, theta and the input weights wx1, wx2: the RTU is a
+    #                 fixed random recurrence, only the layers around it learn
+    #   "recurrence"  r and theta only: the decay and rotation of every unit
+    #                 are fixed, what is written into the units is learned
+    freeze_rtu: str = struct.field(pytree_node=False)
     # ---- DYNAMIC (may vary per idx; arithmetic only) ----
     max_grad_norm: float
     l2_reg_pi: float
@@ -284,6 +290,38 @@ def _agent_is_bptt(agent_type):
     state is supplied per sequence.  The RealTime* classes instead read a single
     leading axis as a batch of independent timesteps, one stored carry each."""
     return agent_type.startswith("BPTTActorCritic")
+
+
+FREEZE_RTU = ("none", "all", "recurrence")
+
+
+def _param_labels(params, freeze_rtu="none"):
+    """The optimizer of every parameter: "pi" (actor), "vf" (critic) or
+    "frozen" (never updated). freeze_rtu freezes parameters of the RTUs, actor
+    and critic: "all" of them (r, theta and the input weights wx1 and wx2), or
+    only the "recurrence" (r and theta)."""
+    flat = traverse_util.flatten_dict(params, sep="/")
+
+    def label_for_path(path_str):
+        if "_rtu" in path_str and (
+            freeze_rtu == "all"
+            or (
+                freeze_rtu == "recurrence"
+                and path_str.endswith(("r_param", "theta_param"))
+            )
+        ):
+            return "frozen"
+        if "critic" in path_str:
+            return "vf"
+        elif "actor" in path_str:
+            return "pi"
+        elif "frozen" in path_str:
+            return "frozen"
+        return ""
+
+    return traverse_util.unflatten_dict(
+        {tuple(k.split("/")): label_for_path(k) for k in flat}
+    )
 
 
 def _agent_is_rtu(agent_type):
@@ -1339,6 +1377,10 @@ def experiment(rng, config: TrainConfig):
     if _agent_class is RealTimeActorCriticMLP:
         kwargs["rtu_type"] = config.rtu_type
         kwargs["alpha"] = config.rtu_alpha
+    if config.freeze_rtu not in FREEZE_RTU:
+        raise ValueError(f"freeze_rtu must be one of {FREEZE_RTU}, not {config.freeze_rtu!r}")
+    if config.freeze_rtu != "none" and not _agent_is_rtu(config.agent_type):
+        raise ValueError(f"freeze_rtu needs an agent with an RTU, not {config.agent_type}")
     if config.aux_task not in AUX_TASKS:
         raise ValueError(f"aux_task must be one of {AUX_TASKS}, not {config.aux_task!r}")
     if config.aux_task != "none":
@@ -1474,24 +1516,7 @@ def experiment(rng, config: TrainConfig):
     # the gradient norms.
     grad_nparams = _grad_layer_param_counts(network_params)
 
-    def make_label_tree(params):
-        flat = traverse_util.flatten_dict(params, sep="/")
-
-        def label_for_path(path_str):
-            if "critic" in path_str:
-                return "vf"
-            elif "actor" in path_str:
-                return "pi"
-            elif "frozen" in path_str:
-                return "frozen"
-            return ""
-
-        labels_flat = {k: label_for_path(k) for k in flat.keys()}
-        return traverse_util.unflatten_dict(
-            {tuple(k.split("/")): v for k, v in labels_flat.items()}
-        )
-
-    labels = make_label_tree(network_params)
+    labels = _param_labels(network_params, config.freeze_rtu)
 
     if config.gradient_clipping:
         tx = optax.partition(
@@ -2382,6 +2407,7 @@ def main():
             seq_len=int(hypers.get("seq_len", 1)),
             aux_task=str(hypers.get("aux_task", "none")),
             aux_coef=float(hypers.get("aux_coef", 0.0)),
+            freeze_rtu=str(hypers.get("freeze_rtu", "none")),
             gradient_clipping=bool(hypers["gradient_clipping"]),
             max_grad_norm=float(hypers["max_grad_norm"]),
             alpha_pi=float(hypers["optimizer_actor"]["alpha"]),

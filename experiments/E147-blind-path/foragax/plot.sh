@@ -18,6 +18,12 @@
 # without it: the reward, and aux_loss (the auxiliary loss itself, which says
 # whether the RTU state came to hold the target).
 #
+# Where the frozen-RTU agents have been run (<RTU agent>-frozen: every RTU
+# parameter left at its initial value; -frozen-rec: only r and theta) there
+# are two more figures, of those agents next to their plain ones, all at the
+# plain agent's hypers: reward_frozen, and rtu_r_mean_frozen, which is flat for
+# a frozen agent (a check that r did not move).
+#
 # Assumes process_data_job.sh has produced
 #   results/E147-blind-path/foragax/<condition>/data.parquet
 #
@@ -29,6 +35,7 @@ PY=.venv/bin/python
 OUT=experiments/E147-blind-path/foragax/plots
 RTU_AGENTS="RealTimeActorCriticMLP:5 BPTTActorCriticMLP_T1:5 BPTTActorCriticMLP_T4:5 \
     BPTTActorCriticMLP_T8:5 BPTTActorCriticMLP_T16:5 BPTTActorCriticMLP_T32:5"
+FROZEN_AGENTS="RealTimeActorCriticMLP BPTTActorCriticMLP_T1 BPTTActorCriticMLP_T32"
 AGENTS="DQN:5 ActorCriticMLP:5 DRQN:5 RealTimeActorCriticMLP:5 \
     BPTTActorCriticMLP_T1:5 BPTTActorCriticMLP_T4:5 BPTTActorCriticMLP_T8:5 BPTTActorCriticMLP_T16:5 BPTTActorCriticMLP_T32:5"
 
@@ -109,6 +116,32 @@ sys.exit(not any(str(a).endswith('-aux-' + sys.argv[2]) for a in algs))" \
         mv experiments/E147-blind-path/foragax/$dir/plots/${dir}_reward_aux_$aux.pdf $OUT/$name/reward_aux_$aux.pdf
         mv experiments/E147-blind-path/foragax/$dir/plots/${dir}_aux_loss_$aux.pdf $OUT/$name/aux_loss_$aux.pdf
     done
+    if $PY -c "
+import sys, polars as pl
+algs = pl.scan_parquet(sys.argv[1]).select(pl.col('alg').unique()).collect()['alg']
+sys.exit(not any(str(a).endswith('-frozen') for a in algs))" \
+        results/E147-blind-path/foragax/$dir/data.parquet; then
+        pairs=$(for agent in $FROZEN_AGENTS; do echo "$agent:5 $agent-frozen:5 $agent-frozen-rec:5"; done)
+        $PY src/learning_curve.py experiments/E147-blind-path/foragax/$dir \
+            --metrics ewm_reward \
+            --filter-alg-apertures $pairs \
+            --end-frame 2000000 \
+            --xlim 0 2000000 \
+            --plot-name "${dir}_reward_frozen" \
+            --legend-on-bar \
+            --plot-avg \
+            --horizontal-bars \
+            "${lines[@]}"
+        $PY src/learning_curve.py experiments/E147-blind-path/foragax/$dir \
+            --metrics rtu_r_mean \
+            --filter-alg-apertures $pairs \
+            --end-frame 2000000 \
+            --xlim 0 2000000 \
+            --plot-name "${dir}_rtu_r_mean_frozen" \
+            --legend
+        mv experiments/E147-blind-path/foragax/$dir/plots/${dir}_reward_frozen.pdf $OUT/$name/reward_frozen.pdf
+        mv experiments/E147-blind-path/foragax/$dir/plots/${dir}_rtu_r_mean_frozen.pdf $OUT/$name/rtu_r_mean_frozen.pdf
+    fi
     mv experiments/E147-blind-path/foragax/$dir/plots/${dir}_reward.pdf $OUT/$name/reward.pdf
     mv experiments/E147-blind-path/foragax/$dir/plots/${dir}_rtu_r_mean.pdf $OUT/$name/rtu_r_mean.pdf
     rmdir "experiments/E147-blind-path/foragax/${dir:?}/plots" 2>/dev/null || true
