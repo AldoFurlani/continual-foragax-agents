@@ -116,14 +116,6 @@ LABEL_MAP: Dict[str, str] = {
     "BPTTActorCriticMLP_T16-aux-act": "T-BPTT (T=16) + past actions",
     "BPTTActorCriticMLP_T32-aux-dr": "T-BPTT (T=32) + dead reckoning",
     "BPTTActorCriticMLP_T32-aux-act": "T-BPTT (T=32) + past actions",
-    # E147's frozen-RTU agents: every RTU parameter left at its initial value,
-    # or (-rec) only the decay r and rotation theta.
-    "RealTimeActorCriticMLP-frozen": "RTU-PPO, frozen RTU",
-    "BPTTActorCriticMLP_T1-frozen": "T-BPTT (T=1), frozen RTU",
-    "BPTTActorCriticMLP_T32-frozen": "T-BPTT (T=32), frozen RTU",
-    "RealTimeActorCriticMLP-frozen-rec": "RTU-PPO, frozen $r$, $\\theta$",
-    "BPTTActorCriticMLP_T1-frozen-rec": "T-BPTT (T=1), frozen $r$, $\\theta$",
-    "BPTTActorCriticMLP_T32-frozen-rec": "T-BPTT (T=32), frozen $r$, $\\theta$",
     "BPTTActorCriticConv_T1": "T-BPTT Conv (T=1)",
     "BPTTActorCriticConv_T2": "T-BPTT Conv (T=2)",
     "BPTTActorCriticConv_T4": "T-BPTT Conv (T=4)",
@@ -226,6 +218,22 @@ for key in list(LABEL_MAP.keys()):
     frozen_label_map[f"{key}_frozen_1M"] = f"{LABEL_MAP[key]} (1M)"
     frozen_label_map[f"{key}_frozen_5M"] = f"{LABEL_MAP[key]} (F)"
 LABEL_MAP.update(frozen_label_map)
+
+# The frozen-RTU agents of E147 and E148: every RTU parameter left at its
+# initial value (<agent>-frozen), or only the decay r and rotation theta
+# (<agent>-frozen-rec).
+for key in [
+    "RealTimeActorCriticMLP",
+    "BPTTActorCriticMLP_T1",
+    "BPTTActorCriticMLP_T16",
+    "BPTTActorCriticMLP_T32",
+    "RealTimeActorCriticConv",
+    "BPTTActorCriticConv_T1",
+    "BPTTActorCriticConv_T2",
+    "BPTTActorCriticConv_T16",
+]:
+    LABEL_MAP[f"{key}-frozen"] = f"{LABEL_MAP[key]}, frozen RTU"
+    LABEL_MAP[f"{key}-frozen-rec"] = f"{LABEL_MAP[key]}, frozen $r$, $\\theta$"
 
 
 YLABEL_MAP: Dict[str, str] = {
@@ -537,7 +545,9 @@ def get_mapped_label(label: str, label_map: Optional[Dict[str, str]] = None, dis
     if ":" in label:
         alg, aperture = label.split(":", 1)
         base_label = label_map.get(alg, alg) if label_map else alg
-        if "frozen" in base_label.lower():
+        # Frozen-policy variants (<alg>_frozen_<steps>), not E147's frozen-RTU
+        # agents (<alg>-frozen), whose labels are complete as they are.
+        if "_frozen" in alg and "frozen" in base_label.lower():
             # For frozen variants, put FOV inline with DQN and Frozen on new line
             dqn_part = base_label.split(" (")[0]
             frozen_part = base_label.split(" (", 1)[1]

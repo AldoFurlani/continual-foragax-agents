@@ -61,3 +61,26 @@ def test_frozen_parameters_do_not_move(cls, mode):
     for path, label in flatten_dict(labels, sep="/").items():
         moved = bool((new[path] != old[path]).any())
         assert moved == (label != "frozen"), path
+
+
+def test_labels_conv():
+    """The conv agents of E148 name their RTUs the same way."""
+    from algorithms.nn.BPTTACConv import BPTTActorCriticConv
+
+    net = BPTTActorCriticConv(action_dim=ACTION_DIM, d_hidden=D_HIDDEN, hidden_size=HIDDEN_SIZE)
+    obs = tuple(
+        jnp.zeros((1, 1, *shape))
+        for shape in [(5, 5, 3), (ACTION_DIM,), (1,), (1,), (1,), (1,)]
+    )
+    params = net.init(
+        jax.random.PRNGKey(0), BPTTActorCriticConv.initialize_memory(1, D_HIDDEN), obs
+    )
+    for mode, ends in [
+        ("all", ("r_param", "theta_param", "wx1/kernel", "wx2/kernel")),
+        ("recurrence", ("r_param", "theta_param")),
+    ]:
+        frozen = flatten_dict(_param_labels(params, freeze_rtu=mode), sep="/")
+        rtu = {path for path, label in frozen.items() if label == "frozen"}
+        assert len(rtu) == 2 * len(ends)
+        for end in ends:
+            assert sum(path.endswith(end) for path in rtu) == 2
