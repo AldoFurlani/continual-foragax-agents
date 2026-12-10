@@ -64,7 +64,19 @@
 #   CONDITIONS="long12 long16 long24 switch-k10" ONLY_FROZEN=1 bash experiments/E147-blind-path/foragax/slurm.sh
 # (FROZEN="" for none of them.)
 #
+# ActorCriticMLP-traces, -traces-reset and -traces-obs are PPO, with no
+# recurrent layer, given decaying averages of its own inputs at five fixed time
+# scales (decays 0.5 to 0.997; "Input traces" in src/rtu_ppo.py). Nothing in
+# the memory is learned. On long12, long16, long24 and switch-k10, with PPO's
+# sweep (TRACES="" for none):
+#   traces        of the last action and reward
+#   traces-reset  and a second set, summed since the last reward: here that is
+#                 close to the agent's position, so it is told more than the rest
+#   traces-obs    of the last action and reward, the observation and its change
+#
 # To run a subset: CONDITIONS="straight turn4" bash experiments/E147-blind-path/foragax/slurm.sh
+# To run the input-trace agents alone:
+#   CONDITIONS="long12 long16 long24 switch-k10" ONLY_TRACES=1 bash experiments/E147-blind-path/foragax/slurm.sh
 #
 # Packing is E146's eval packing with limits scaled to 2M steps; not yet timed.
 # Random runs on CPU nodes, where a scripted agent is fast.
@@ -74,6 +86,8 @@ EVAL=experiments/E147-blind-path/foragax
 : "${AUX=dr act}"
 : "${FROZEN=RealTimeActorCriticMLP BPTTActorCriticMLP_T1 BPTTActorCriticMLP_T32}"
 : "${ONLY_FROZEN=}"
+: "${TRACES=traces traces-reset traces-obs}"
+: "${ONLY_TRACES=}"
 
 # Write the frozen-RTU configs of every plain agent whose hypers have been
 # selected (make_configs.py; it overwrites no other eval config).
@@ -112,8 +126,20 @@ submit_frozen() {  # submit_frozen <condition directory> <RTU-PPO runs per GPU>
     done
 }
 
+# The input-trace agents (configs only on long12, long16, long24, switch-k10)
+submit_traces() {  # submit_traces <condition directory>
+    local tag
+    for tag in $TRACES; do
+        submit $EVAL/$1/5/ActorCriticMLP-$tag.json --cluster clusters/vulcan-gpu-vmap-32G.json --tasks 15 --time 02:00:00 --runs 30 --force --entry src/rtu_ppo.py
+    done
+}
+
 for name in $CONDITIONS; do
     cond=ForagaxBlindPath-v1-$name
+    if [ -n "$ONLY_TRACES" ]; then
+        submit_traces $cond
+        continue
+    fi
     if [ -n "$ONLY_FROZEN" ]; then
         submit_frozen $cond 6  # no frozen agent on a -pos condition
         continue
@@ -139,6 +165,7 @@ for name in $CONDITIONS; do
     done
 
     submit_frozen $cond $rtu_tasks
+    submit_traces $cond
 
     # The auxiliary-loss agents (blind conditions only)
     for aux in $AUX; do

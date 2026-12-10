@@ -24,6 +24,11 @@
 # plain agent's hypers: reward_frozen, and rtu_r_mean_frozen, which is flat for
 # a frozen agent (a check that r did not move).
 #
+# Where the input-trace agents have been run (ActorCriticMLP-traces, -reset,
+# -obs: PPO given decaying averages of its inputs) there is one more figure,
+# reward_traces: those agents next to PPO, RTU-PPO, T-BPTT (T=1) and RTU-PPO
+# with r and theta frozen.
+#
 # Assumes process_data_job.sh has produced
 #   results/E147-blind-path/foragax/<condition>/data.parquet
 #
@@ -141,6 +146,26 @@ sys.exit(not any(str(a).endswith('-frozen') for a in algs))" \
             --legend
         mv experiments/E147-blind-path/foragax/$dir/plots/${dir}_reward_frozen.pdf $OUT/$name/reward_frozen.pdf
         mv experiments/E147-blind-path/foragax/$dir/plots/${dir}_rtu_r_mean_frozen.pdf $OUT/$name/rtu_r_mean_frozen.pdf
+    fi
+    if $PY -c "
+import sys, polars as pl
+algs = pl.scan_parquet(sys.argv[1]).select(pl.col('alg').unique()).collect()['alg']
+sys.exit(not any('-traces' in str(a) for a in algs))" \
+        results/E147-blind-path/foragax/$dir/data.parquet; then
+        $PY src/learning_curve.py experiments/E147-blind-path/foragax/$dir \
+            --metrics ewm_reward \
+            --filter-alg-apertures ActorCriticMLP:5 ActorCriticMLP-traces:5 \
+                ActorCriticMLP-traces-reset:5 ActorCriticMLP-traces-obs:5 \
+                RealTimeActorCriticMLP:5 BPTTActorCriticMLP_T1:5 \
+                RealTimeActorCriticMLP-frozen-rec:5 \
+            --end-frame 2000000 \
+            --xlim 0 2000000 \
+            --plot-name "${dir}_reward_traces" \
+            --legend-on-bar \
+            --plot-avg \
+            --horizontal-bars \
+            "${lines[@]}"
+        mv experiments/E147-blind-path/foragax/$dir/plots/${dir}_reward_traces.pdf $OUT/$name/reward_traces.pdf
     fi
     mv experiments/E147-blind-path/foragax/$dir/plots/${dir}_reward.pdf $OUT/$name/reward.pdf
     mv experiments/E147-blind-path/foragax/$dir/plots/${dir}_rtu_r_mean.pdf $OUT/$name/rtu_r_mean.pdf

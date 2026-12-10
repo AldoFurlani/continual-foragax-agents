@@ -179,6 +179,12 @@ class TrainConfig:
     #   "recurrence"  r and theta only: the decay and rotation of every unit
     #                 are fixed, what is written into the units is learned
     freeze_rtu: str = struct.field(pytree_node=False)
+    # Input traces (see "Input traces" below): which inputs are traced
+    # (TRACE_INPUTS), the decay of each trace, and whether a second set of
+    # traces, zeroed at every positive reward, is kept.
+    trace_inputs: str = struct.field(pytree_node=False)
+    trace_decays: tuple = struct.field(pytree_node=False)
+    trace_reset: bool = struct.field(pytree_node=False)
     # ---- DYNAMIC (may vary per idx; arithmetic only) ----
     max_grad_norm: float
     l2_reg_pi: float
@@ -891,6 +897,81 @@ def loss_fn(
     return total_loss, (value_loss, loss_actor, entropy, aux_loss)
 
 
+# ---- Input traces -----------------------------------------------------------
+# Memory without a recurrent layer: decaying averages of the agent's own
+# inputs, at several fixed time scales, appended to the network's scalar inputs
+# (in the slot of the reward trace, which they generalise). Nothing in them is
+# learned, so the agent stays plain PPO; they are the fixed, linear part of
+# what E147 found a frozen RTU to be. After Char & Schneider (2023), "PID-
+# inspired inductive biases for deep RL in partially observable control tasks":
+# their exponential-smoothing and summation heads, and the difference of
+# consecutive observations as an input.
+#
+# At step t the traced vector x_t is
+#   action_reward      one-hot(a_{t-1}), r_{t-1}
+#   action_reward_obs  the same, o_t and o_t - o_{t-1} (o flattened)
+# and for each decay d one trace is kept,
+#   ema_t = d * ema_{t-1} + (1 - d) * x_t          (an average: stays in x's range)
+# With trace_reset there is a second set per decay, a decayed SUM since the
+# last positive reward,
+#   sum_t = 0                                       if r_{t-1} > 0
+#           clip(d * sum_{t-1} + TRACE_SUM_SCALE * x_t)   otherwise
+# which, for d near 1, counts the agent's moves since that reward.
+TRACE_INPUTS = ("none", "action_reward", "action_reward_obs")
+TRACE_SUM_SCALE = 0.1
+TRACE_SUM_CLIP = 3.0
+_TRACE_ACTIONS = 4  # as the one-hot of the last action everywhere in this file
+
+
+def _traces_obs_dim(trace_inputs, obs_img_shape):
+    if trace_inputs == "action_reward_obs":
+        return int(np.prod(obs_img_shape))
+    return 0
+
+
+def _traces_init(config, obs_img_shape):
+    """The traces before the first step: all zero."""
+    n_obs = _traces_obs_dim(config.trace_inputs, obs_img_shape)
+    features = _TRACE_ACTIONS + 1 + 2 * n_obs
+    n = len(config.trace_decays)
+    return {
+        "ema": jnp.zeros((n, features), jnp.float32),
+        "sum": jnp.zeros((n if config.trace_reset else 0, features), jnp.float32),
+        "prev_obs": jnp.zeros((n_obs,), jnp.float32),
+    }
+
+
+def _traces_dim(config, obs_img_shape):
+    """Number of inputs the traces add to the network."""
+    traces = _traces_init(config, obs_img_shape)
+    return int(traces["ema"].size + traces["sum"].size)
+
+
+def _traces_advance(config, traces, obs_img, last_action, last_reward):
+    """One step of the traces: (new traces, their flat encoding for the network)."""
+    reward = jnp.asarray(last_reward, jnp.float32)
+    parts = [
+        jnp.zeros((_TRACE_ACTIONS,), jnp.float32).at[last_action].set(1.0),
+        jnp.reshape(reward, (1,)),
+    ]
+    prev_obs = traces["prev_obs"]
+    if config.trace_inputs == "action_reward_obs":
+        flat = jnp.reshape(obs_img, (-1,)).astype(jnp.float32)
+        parts += [flat, flat - prev_obs]
+        prev_obs = flat
+    x = jnp.concatenate(parts)
+    decay = jnp.asarray(config.trace_decays, jnp.float32)[:, None]
+    ema = decay * traces["ema"] + (1.0 - decay) * x
+    total = traces["sum"]
+    if config.trace_reset:
+        total = jnp.clip(
+            decay * total + TRACE_SUM_SCALE * x, -TRACE_SUM_CLIP, TRACE_SUM_CLIP
+        )
+        total = jnp.where(reward > 0, 0.0, total)
+    new = {"ema": ema, "sum": total, "prev_obs": prev_obs}
+    return new, jnp.concatenate([ema.reshape(-1), total.reshape(-1)])
+
+
 @jax.jit
 def agent_step(last_obs, train_state, rng, hstate):
     last_obs, last_action_encoded, last_reward, sine, cosine, reward_trace = last_obs
@@ -969,11 +1050,16 @@ def env_step(runner_state, _):
 
     sine = jnp.expand_dims(jnp.sin(2 * jnp.pi * log_env_state.timestep / PERIOD), 0)
     cosine = jnp.expand_dims(jnp.cos(2 * jnp.pi * log_env_state.timestep / PERIOD), 0)
-    reward_trace = (
-        config.reward_trace_decay * reward_trace
-        + (1.0 - config.reward_trace_decay) * last_reward
-    )
-    reward_trace_encoded = jnp.expand_dims(reward_trace, 0)
+    if config.trace_inputs != "none":
+        reward_trace, reward_trace_encoded = _traces_advance(
+            config, reward_trace, obs_img, last_action, last_reward
+        )
+    else:
+        reward_trace = (
+            config.reward_trace_decay * reward_trace
+            + (1.0 - config.reward_trace_decay) * last_reward
+        )
+        reward_trace_encoded = jnp.expand_dims(reward_trace, 0)
     # Auxiliary target for this step, from the actions and rewards up to it
     aux_disp = _aux_advance(
         log_env_state.aux_disp, log_env_state.timestep, last_action, last_reward
@@ -1430,13 +1516,29 @@ def experiment(rng, config: TrainConfig):
         hint_shape = (1,)
         hint_dim = 1  # placeholder; not used for non-hint envs
 
+    # Width of the reward-trace input: one number, or the input traces.
+    trace_dim = 1
+    if config.trace_inputs != "none":
+        if config.trace_inputs not in TRACE_INPUTS:
+            raise ValueError(
+                f"input_traces.inputs must be one of {TRACE_INPUTS}, not {config.trace_inputs!r}"
+            )
+        if _agent_class not in (ActorCriticMLP, ActorCriticConv, RealTimeActorCriticMLP):
+            raise ValueError(
+                "input traces are wired for ActorCriticMLP, ActorCriticConv "
+                f"and RealTimeActorCriticMLP, not {config.agent_type}"
+            )
+        if not config.trace_decays:
+            raise ValueError("input_traces.decays is empty")
+        trace_dim = _traces_dim(config, obs_img_shape)
+
     init_x = (
         jnp.zeros((1, *obs_img_shape)),
         jnp.zeros((1, action_dim)),
         jnp.zeros((1, *hint_shape)),
         jnp.zeros((1, 1)),
         jnp.zeros((1, 1)),
-        jnp.zeros((1, 1)),
+        jnp.zeros((1, trace_dim)),
     )
     if _is_bptt:
         # The BPTT modules read axis 0 as time, so trace them at
@@ -1484,7 +1586,7 @@ def experiment(rng, config: TrainConfig):
         if config.use_sinusoidal_encoding:
             d_input += 2
         if config.use_reward_trace:
-            d_input += 1
+            d_input += trace_dim
     elif _is_conv_rtu:
         d_input = config.hidden_size * activation_multiplier
     elif _is_conv_hint_rtu:
@@ -1499,7 +1601,7 @@ def experiment(rng, config: TrainConfig):
         if config.use_sinusoidal_encoding:
             d_input += 2
         if config.use_reward_trace:
-            d_input += 1
+            d_input += trace_dim
     else:
         d_input = config.hidden_size
     if _is_conv_hint_rtu:
@@ -1748,7 +1850,8 @@ def experiment(rng, config: TrainConfig):
         obs,
         0,
         0,
-        0,
+        # reward_trace: one number, or the input traces
+        _traces_init(config, obs_img_shape) if config.trace_inputs != "none" else 0,
         jnp.zeros((hint_dim,)),  # hint_trace
         rng,
         init_hstate,
@@ -1843,11 +1946,18 @@ def experiment(rng, config: TrainConfig):
         cosine = jnp.expand_dims(
             jnp.cos(2 * jnp.pi * log_env_state.timestep / PERIOD), 0
         )
-        reward_trace = (
-            config.reward_trace_decay * reward_trace
-            + (1.0 - config.reward_trace_decay) * last_reward
-        )
-        reward_trace_encoded = jnp.expand_dims(reward_trace, 0)
+        if config.trace_inputs != "none":
+            # Only the encoding: the next rollout's first step advances the
+            # traces over this same observation.
+            _, reward_trace_encoded = _traces_advance(
+                config, reward_trace, obs_img, last_action, last_reward
+            )
+        else:
+            reward_trace = (
+                config.reward_trace_decay * reward_trace
+                + (1.0 - config.reward_trace_decay) * last_reward
+            )
+            reward_trace_encoded = jnp.expand_dims(reward_trace, 0)
         last_obs_encoded = (
             obs_img,
             action_encoded,
@@ -2392,6 +2502,7 @@ def main():
         ).lower()
         if "crelu" in exp.agent.lower():
             activation = "crelu"
+        input_traces = hypers.get("input_traces", {})
         config = TrainConfig(
             d_hidden=int(hypers["representation"]["d_hidden"]),
             rtu_type=str(hypers["representation"].get("rtu_type", "linear_rtu")),
@@ -2453,12 +2564,20 @@ def main():
             sparsity=hypers["representation"].get("sparsity", None),
             spectral_radius=hypers["representation"].get("spectral_radius", None),
             use_sinusoidal_encoding=bool(hypers.get("use_sinusoidal_encoding", False)),
+            # The input traces take the reward trace's place in the network.
             use_reward_trace=bool(
                 hypers.get(
                     "use_reward_trace",
                     hypers.get("representation", {}).get("use_reward_trace", False),
                 )
+            )
+            or input_traces.get("inputs", "none") != "none",
+            trace_inputs=str(input_traces.get("inputs", "none")),
+            # A string, since a list in a config is a sweep.
+            trace_decays=tuple(
+                float(d) for d in str(input_traces.get("decays", "")).split(",") if d.strip()
             ),
+            trace_reset=bool(input_traces.get("reset_on_reward", False)),
             use_hint_trace=bool("_HT" in exp.agent),
             use_layernorm=bool(
                 hypers.get(

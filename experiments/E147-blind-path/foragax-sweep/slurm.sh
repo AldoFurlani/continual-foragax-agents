@@ -59,7 +59,19 @@
 # hypers selected for its plain agent on the same condition, with the same
 # seeds (make_configs.py copies them once process_hypers.sh has run).
 #
+# ActorCriticMLP-traces, -traces-reset and -traces-obs are PPO, with no
+# recurrent layer, given decaying averages of its own inputs at five fixed time
+# scales (decays 0.5 to 0.997; "Input traces" in src/rtu_ppo.py). Nothing in
+# the memory is learned. On long12, long16, long24 and switch-k10, with PPO's
+# sweep (TRACES="" for none):
+#   traces        of the last action and reward
+#   traces-reset  and a second set, summed since the last reward: here that is
+#                 close to the agent's position, so it is told more than the rest
+#   traces-obs    of the last action and reward, the observation and its change
+#
 # To run a subset: CONDITIONS="straight turn4" bash experiments/E147-blind-path/foragax-sweep/slurm.sh
+# To sweep the input-trace agents alone:
+#   CONDITIONS="long12 long16 long24 switch-k10" ONLY_TRACES=1 bash experiments/E147-blind-path/foragax-sweep/slurm.sh
 #
 # Packing is E146's, with shorter limits for the 5x shorter runs; nothing here
 # has been timed on the cluster yet. RTU-PPO stays at 6 per GPU (memory).
@@ -69,13 +81,30 @@ SWEEP=experiments/E147-blind-path/foragax-sweep
 : "${CONDITIONS:=straight near2 turn2 turn4 long12 long16 long24 moving-k1 moving-k10 moving-k1000 turn2-no-fog turn2-pos turn4-no-fog turn4-pos long12-no-fog long12-pos long16-no-fog long16-pos long24-no-fog long24-pos moving-k10-no-fog moving-k10-pos switch-k1 switch-k10 switch-k1000 switch-k10-no-fog switch-k10-pos}"
 : "${WINDOWS:=1 4 8 16 32}"
 : "${AUX=dr act}"
+: "${TRACES=traces traces-reset traces-obs}"
+: "${ONLY_TRACES=}"
 
 # Write the auxiliary-loss configs of every plain agent whose hypers have been
 # selected since the last run (make_configs.py; it changes nothing else).
 python experiments/E147-blind-path/make_configs.py | grep "auxiliary-loss configs"
 
+# The input-trace agents (configs only on long12, long16, long24, switch-k10).
+# PPO's packing; the traces add at most a few hundred inputs.
+submit_traces() {  # submit_traces <condition>/5
+    local tag config
+    for tag in $TRACES; do
+        config=$SWEEP/$1/ActorCriticMLP-$tag.json
+        [ -f $config ] || continue
+        python scripts/slurm.py --cluster clusters/vulcan-gpu-vmap-32G.json --tasks 54 --time 01:00:00 --runs 10 --force --entry src/rtu_ppo.py -e $config
+    done
+}
+
 for name in $CONDITIONS; do
     cond=ForagaxBlindPath-v1-$name/5
+    if [ -n "$ONLY_TRACES" ]; then
+        submit_traces $cond
+        continue
+    fi
     python scripts/slurm.py --cluster clusters/vulcan-gpu-vmap-32G.json --tasks 256 --time 01:00:00 --runs 10 --force --entry src/continuing_main.py -e $SWEEP/$cond/DQN.json
 
     python scripts/slurm.py --cluster clusters/vulcan-cpu.json --time 01:00:00 --runs 10 --force --entry src/continuing_main.py -e $SWEEP/$cond/DRQN.json
@@ -95,6 +124,8 @@ for name in $CONDITIONS; do
     for T in $WINDOWS; do
         python scripts/slurm.py --cluster clusters/vulcan-gpu-vmap-32G.json --tasks 50 --time 01:00:00 --runs 10 --force --entry src/rtu_ppo.py -e $SWEEP/$cond/BPTTActorCriticMLP_T$T.json
     done
+
+    submit_traces $cond
 
     # The auxiliary-loss agents: 3 settings (aux_coef) x 10 seeds each. Their
     # configs are missing until the plain agent's hypers have been selected.

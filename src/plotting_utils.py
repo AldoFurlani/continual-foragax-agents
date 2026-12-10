@@ -219,6 +219,14 @@ for key in list(LABEL_MAP.keys()):
     frozen_label_map[f"{key}_frozen_5M"] = f"{LABEL_MAP[key]} (F)"
 LABEL_MAP.update(frozen_label_map)
 
+# The input-trace agents of E147 and E149: PPO given decaying averages of its
+# own inputs.
+LABEL_MAP.setdefault("ActorCriticConv", "PPO Conv")
+for key in ["ActorCriticMLP", "ActorCriticConv"]:
+    LABEL_MAP[f"{key}-traces"] = f"{LABEL_MAP[key]} + traces"
+    LABEL_MAP[f"{key}-traces-reset"] = f"{LABEL_MAP[key]} + traces, reset on reward"
+    LABEL_MAP[f"{key}-traces-obs"] = f"{LABEL_MAP[key]} + traces, with observation"
+
 # The frozen-RTU agents of E147 and E148: every RTU parameter left at its
 # initial value (<agent>-frozen), or only the decay r and rotation theta
 # (<agent>-frozen-rec).

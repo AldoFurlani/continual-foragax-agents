@@ -22,6 +22,13 @@ sweep: each is evaluated at the hypers selected for its plain agent on the same
 condition, with the same seeds, so the two differ only in what the optimizer
 may change. Like the auxiliary configs, theirs are written once the plain
 agent's eval config has been filled, by running this script again.
+
+The input-trace agents (ActorCriticMLP-traces, -traces-reset, -traces-obs) are
+PPO, with no recurrent layer, given decaying averages of its own inputs at
+five fixed time scales ("Input traces" in src/rtu_ppo.py). They test whether
+the memory these tasks need has to be learned, or even recurrent: a frozen RTU
+did as well as a trained one here. They are new agents, so they have PPO's
+full sweep, and their configs are written with the others.
 """
 
 import json
@@ -97,6 +104,21 @@ FROZEN_MODES = {"frozen": "all", "frozen-rec": "recurrence"}
 FROZEN_AGENTS = ["RealTimeActorCriticMLP", "BPTTActorCriticMLP_T1", "BPTTActorCriticMLP_T32"]
 FROZEN_CONDITIONS = ["long12", "long16", "long24", "switch-k10"]
 
+# Input traces: PPO with decaying averages of its inputs, on the same blind
+# conditions as the frozen-RTU agents. The decays are horizons of about 2, 10,
+# 30, 100 and 300 steps (a string, since a list in a config is a sweep).
+TRACE_DECAYS = "0.5,0.9,0.97,0.99,0.997"
+TRACE_AGENTS = {
+    # the last action and reward
+    "traces": {"inputs": "action_reward"},
+    # and a second set, summed since the last reward: on this benchmark that is
+    # close to the agent's position, so this one is told more than the others
+    "traces-reset": {"inputs": "action_reward", "reset_on_reward": True},
+    # the last action and reward, the observation and its change
+    "traces-obs": {"inputs": "action_reward_obs"},
+}
+TRACE_CONDITIONS = FROZEN_CONDITIONS
+
 CONDITIONS = {name: {"fog": True, **task} for name, task in TASKS.items()}
 for name in CONTROLLED:
     CONDITIONS[f"{name}-no-fog"] = {"fog": False, **TASKS[name]}
@@ -126,6 +148,15 @@ def agent_configs():
         config["metaParameters"]["seq_len"] = window
         config["metaParameters"]["experiment"]["r_stats_freq"] = R_STATS_FREQ
         yield agent, config
+
+
+def trace_configs():
+    """(agent name, sweep config) for every input-trace agent."""
+    for tag, traces in TRACE_AGENTS.items():
+        config = json.loads((E146 / "ActorCriticMLP.json").read_text())
+        config["agent"] = f"ActorCriticMLP-{tag}"
+        config["metaParameters"]["input_traces"] = {**traces, "decays": TRACE_DECAYS}
+        yield config["agent"], config
 
 
 def swept(value):
@@ -185,7 +216,10 @@ def write(path, config, overwrite=True):
 def main():
     for condition in CONDITIONS:
         directory = f"{ENV_ID}-{condition}"
-        for agent, config in agent_configs():
+        agents = list(agent_configs())
+        if condition in TRACE_CONDITIONS:
+            agents += list(trace_configs())
+        for agent, config in agents:
             config["metaParameters"]["environment"] = environment(condition)
 
             config["total_steps"] = SWEEP_STEPS
