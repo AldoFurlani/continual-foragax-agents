@@ -71,12 +71,12 @@ figure() {  # figure <environment> <output name> <agent>... -- <reference>...
 }
 
 figure ForagaxSquareWaveTwoBiome-v11 square_wave \
-    ActorCriticMLP ActorCriticMLP-traces ActorCriticMLP-traces-obs -- \
+    ActorCriticMLP ActorCriticMLP-traces ActorCriticMLP-traces-obs ActorCriticMLP-gpide -- \
     "$(reference experiments/E148-frozen-rtu/foragax/ForagaxSquareWaveTwoBiome-v11 RealTimeActorCriticMLP RTU-PPO)" \
     "$(reference experiments/E142-bptt/foragax/ForagaxSquareWaveTwoBiome-v11 BPTTActorCriticMLP_T16 'T-BPTT (T=16)')"
 
 figure ForagaxBig-v5 big \
-    ActorCriticConv ActorCriticConv-traces ActorCriticConv-traces-obs -- \
+    ActorCriticConv ActorCriticConv-traces ActorCriticConv-traces-obs ActorCriticConv-gpide -- \
     "$(reference experiments/E141-unending-forager/foragax/ForagaxBig-v5 RealTimeActorCriticConv 'RTU-PPO Conv')" \
     "$(reference experiments/E142-bptt/foragax/ForagaxBig-v5 BPTTActorCriticConv_T2 'T-BPTT Conv (T=2)')"
 

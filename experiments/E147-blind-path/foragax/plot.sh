@@ -150,12 +150,13 @@ sys.exit(not any(str(a).endswith('-frozen') for a in algs))" \
     if $PY -c "
 import sys, polars as pl
 algs = pl.scan_parquet(sys.argv[1]).select(pl.col('alg').unique()).collect()['alg']
-sys.exit(not any('-traces' in str(a) for a in algs))" \
+sys.exit(not any('-traces' in str(a) or '-gpide' in str(a) for a in algs))" \
         results/E147-blind-path/foragax/$dir/data.parquet; then
         $PY src/learning_curve.py experiments/E147-blind-path/foragax/$dir \
             --metrics ewm_reward \
             --filter-alg-apertures ActorCriticMLP:5 ActorCriticMLP-traces:5 \
                 ActorCriticMLP-traces-reset:5 ActorCriticMLP-traces-obs:5 \
+                ActorCriticMLP-gpide:5 \
                 RealTimeActorCriticMLP:5 BPTTActorCriticMLP_T1:5 \
                 RealTimeActorCriticMLP-frozen-rec:5 \
             --end-frame 2000000 \

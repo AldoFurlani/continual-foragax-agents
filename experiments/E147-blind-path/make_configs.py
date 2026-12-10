@@ -23,7 +23,8 @@ condition, with the same seeds, so the two differ only in what the optimizer
 may change. Like the auxiliary configs, theirs are written once the plain
 agent's eval config has been filled, by running this script again.
 
-The input-trace agents (ActorCriticMLP-traces, -traces-reset, -traces-obs) are
+The input-trace agents (ActorCriticMLP-traces, -traces-reset, -traces-obs and
+-gpide, the paper's own encoder) are
 PPO, with no recurrent layer, given decaying averages of its own inputs at
 five fixed time scales ("Input traces" in src/rtu_ppo.py). They test whether
 the memory these tasks need has to be learned, or even recurrent: a frozen RTU
@@ -117,6 +118,18 @@ TRACE_AGENTS = {
     # the last action and reward, the observation and its change
     "traces-obs": {"inputs": "action_reward_obs"},
 }
+# GPIDE as in the paper (Char & Schneider, 2023), its exponential-smoothing and
+# summation heads: smoothing weights 1, 0.9, 0.5, 0.25 and 0.1 on the new input
+# (decays 0 to 0.9; decay 0 is the input itself, so the change in observation
+# enters unsmoothed, the "D" of PID) and the sum of the last 64 inputs. Each
+# head is projected by a learned linear layer, normalised, and the heads are
+# decoded together (src/algorithms/nn/trace_encoder.py).
+GPIDE = {
+    "inputs": "action_reward_obs",
+    "decays": "0,0.1,0.5,0.75,0.9",
+    "sum_window": 64,
+    "encoder": "gpide",
+}
 TRACE_CONDITIONS = FROZEN_CONDITIONS
 
 CONDITIONS = {name: {"fog": True, **task} for name, task in TASKS.items()}
@@ -157,6 +170,10 @@ def trace_configs():
         config["agent"] = f"ActorCriticMLP-{tag}"
         config["metaParameters"]["input_traces"] = {**traces, "decays": TRACE_DECAYS}
         yield config["agent"], config
+    config = json.loads((E146 / "ActorCriticMLP.json").read_text())
+    config["agent"] = "ActorCriticMLP-gpide"
+    config["metaParameters"]["input_traces"] = GPIDE
+    yield config["agent"], config
 
 
 def swept(value):

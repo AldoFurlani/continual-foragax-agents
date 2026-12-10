@@ -185,6 +185,12 @@ class TrainConfig:
     trace_inputs: str = struct.field(pytree_node=False)
     trace_decays: tuple = struct.field(pytree_node=False)
     trace_reset: bool = struct.field(pytree_node=False)
+    # > 0: one more trace, the plain sum of the last trace_window inputs.
+    trace_window: int = struct.field(pytree_node=False)
+    # How the network reads the traces (TRACE_ENCODERS): "raw" as extra inputs,
+    # "gpide" through a learned projection per trace, a normalisation and a
+    # decoder (algorithms/nn/trace_encoder.py).
+    trace_encoder: str = struct.field(pytree_node=False)
     # ---- DYNAMIC (may vary per idx; arithmetic only) ----
     max_grad_norm: float
     l2_reg_pi: float
@@ -917,7 +923,15 @@ def loss_fn(
 #   sum_t = 0                                       if r_{t-1} > 0
 #           clip(d * sum_{t-1} + TRACE_SUM_SCALE * x_t)   otherwise
 # which, for d near 1, counts the agent's moves since that reward.
+# With trace_window = n there is one more trace, the paper's summation head made
+# usable in a task that never ends: the plain sum of the last n inputs,
+#   window_t = x_t + x_{t-1} + ... + x_{t-n+1}
+# (the paper sums over the 64 or 100 steps its encoder looks back).
+#
+# trace_encoder "raw" gives the traces to the network as they are. "gpide"
+# reads them as the paper does: see algorithms/nn/trace_encoder.py.
 TRACE_INPUTS = ("none", "action_reward", "action_reward_obs")
+TRACE_ENCODERS = ("raw", "gpide")
 TRACE_SUM_SCALE = 0.1
 TRACE_SUM_CLIP = 3.0
 _TRACE_ACTIONS = 4  # as the one-hot of the last action everywhere in this file
@@ -938,13 +952,22 @@ def _traces_init(config, obs_img_shape):
         "ema": jnp.zeros((n, features), jnp.float32),
         "sum": jnp.zeros((n if config.trace_reset else 0, features), jnp.float32),
         "prev_obs": jnp.zeros((n_obs,), jnp.float32),
+        # The last trace_window inputs, written round-robin
+        "window": jnp.zeros((config.trace_window, features), jnp.float32),
+        "step": jnp.zeros((), jnp.int32),
     }
+
+
+def _traces_heads(config):
+    """Number of traces of each input given to the network."""
+    n = len(config.trace_decays)
+    return n * (2 if config.trace_reset else 1) + (1 if config.trace_window > 0 else 0)
 
 
 def _traces_dim(config, obs_img_shape):
     """Number of inputs the traces add to the network."""
-    traces = _traces_init(config, obs_img_shape)
-    return int(traces["ema"].size + traces["sum"].size)
+    features = _traces_init(config, obs_img_shape)["ema"].shape[1]
+    return _traces_heads(config) * features
 
 
 def _traces_advance(config, traces, obs_img, last_action, last_reward):
@@ -968,8 +991,20 @@ def _traces_advance(config, traces, obs_img, last_action, last_reward):
             decay * total + TRACE_SUM_SCALE * x, -TRACE_SUM_CLIP, TRACE_SUM_CLIP
         )
         total = jnp.where(reward > 0, 0.0, total)
-    new = {"ema": ema, "sum": total, "prev_obs": prev_obs}
-    return new, jnp.concatenate([ema.reshape(-1), total.reshape(-1)])
+    window = traces["window"]
+    encoded = [ema.reshape(-1), total.reshape(-1)]
+    if config.trace_window > 0:
+        window = window.at[traces["step"] % config.trace_window].set(x)
+        # Summed afresh each step: a running sum would drift over millions of steps
+        encoded.append(window.sum(axis=0))
+    new = {
+        "ema": ema,
+        "sum": total,
+        "prev_obs": prev_obs,
+        "window": window,
+        "step": traces["step"] + 1,
+    }
+    return new, jnp.concatenate(encoded)
 
 
 @jax.jit
@@ -1493,6 +1528,8 @@ def experiment(rng, config: TrainConfig):
     # getAgent(config.agent_type); pyright sees only the base type so it can't
     # verify variant-specific kwargs like use_layernorm. The activation (tanh or
     # relu) comes from the explicit `representation.activation` config field.
+    if config.trace_inputs != "none" and config.trace_encoder == "gpide":
+        kwargs["trace_heads"] = _traces_heads(config)
     network = agent(
         action_dim=action_dim,
         activation=config.activation,
@@ -1530,6 +1567,12 @@ def experiment(rng, config: TrainConfig):
             )
         if not config.trace_decays:
             raise ValueError("input_traces.decays is empty")
+        if config.trace_encoder not in TRACE_ENCODERS:
+            raise ValueError(
+                f"input_traces.encoder must be one of {TRACE_ENCODERS}, not {config.trace_encoder!r}"
+            )
+        if config.trace_encoder == "gpide" and _agent_class is RealTimeActorCriticMLP:
+            raise ValueError("the gpide trace encoder is wired for ActorCriticMLP and ActorCriticConv")
         trace_dim = _traces_dim(config, obs_img_shape)
 
     init_x = (
@@ -2578,6 +2621,8 @@ def main():
                 float(d) for d in str(input_traces.get("decays", "")).split(",") if d.strip()
             ),
             trace_reset=bool(input_traces.get("reset_on_reward", False)),
+            trace_window=int(input_traces.get("sum_window", 0)),
+            trace_encoder=str(input_traces.get("encoder", "raw")),
             use_hint_trace=bool("_HT" in exp.agent),
             use_layernorm=bool(
                 hypers.get(

@@ -17,8 +17,10 @@ OBS_SHAPE = (5, 5, 3)
 DECAYS = (0.5, 0.9, 1.0)
 
 
-def config(inputs="action_reward", reset=False):
-    return SimpleNamespace(trace_inputs=inputs, trace_decays=DECAYS, trace_reset=reset)
+def config(inputs="action_reward", reset=False, window=0):
+    return SimpleNamespace(
+        trace_inputs=inputs, trace_decays=DECAYS, trace_reset=reset, trace_window=window
+    )
 
 
 def run(cfg, steps):
@@ -75,3 +77,41 @@ def test_observation_and_its_difference():
     np.testing.assert_allclose(traces["ema"][0, 5 : 5 + n], 0.5)
     np.testing.assert_allclose(traces["ema"][0, 5 + n :], 0.5)
     np.testing.assert_allclose(traces["prev_obs"], 1.0)
+
+
+def test_window_is_the_sum_of_the_last_inputs():
+    zero = jnp.zeros(OBS_SHAPE)
+    actions = [0, 1, 1, 2, 3, 3, 3]
+    cfg = config(window=3)
+    assert _traces_dim(cfg, OBS_SHAPE) == 4 * 5
+    _, encoded = run(cfg, [(zero, a, 0.0) for a in actions])
+    # The last block: counts of the last three actions (3, 3, 3)
+    np.testing.assert_allclose(encoded[-5:-1], [0, 0, 0, 3.0])
+    # Before the window has filled, it sums what there is
+    _, encoded = run(cfg, [(zero, 1, 0.0)])
+    np.testing.assert_allclose(encoded[-5:-1], [0, 1.0, 0, 0])
+
+
+def test_gpide_encoder():
+    import jax
+
+    from algorithms.nn.ACMLP import ActorCriticMLP
+
+    cfg = config("action_reward_obs", window=4)
+    heads = len(DECAYS) + 1
+    dim = _traces_dim(cfg, OBS_SHAPE)
+    net = ActorCriticMLP(
+        action_dim=4, d_hidden=8, hidden_size=6, use_reward_trace=True, trace_heads=heads
+    )
+    obs = tuple(
+        jnp.zeros((1, *shape)) for shape in [OBS_SHAPE, (4,), (1,), (1,), (1,), (dim,)]
+    )
+    params = net.init(jax.random.PRNGKey(0), None, obs)["params"]
+    # One projection and normalisation per head and a decoder, for actor and critic
+    for prefix in ("actor", "critic"):
+        for head in range(heads):
+            assert params[f"{prefix}_trace_proj{head}"]["kernel"].shape == (dim // heads, 32)
+            assert f"{prefix}_trace_norm{head}" in params
+        assert params[f"{prefix}_trace_decoder"]["kernel"].shape == (heads * 32, 64)
+    # The second layer reads the 64-wide encoding, not the raw traces
+    assert params["actor_dense2"]["kernel"].shape[0] == 6 + 4 + 1 + 64

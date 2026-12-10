@@ -6,8 +6,11 @@ of its own inputs at five fixed time scales ("Input traces" in
 src/rtu_ppo.py). Nothing in its memory is learned.
     <PPO agent>-traces      traces of the last action and reward
     <PPO agent>-traces-obs  and of the observation and its change
-(E147's third agent, -traces-reset, keeps sums since the last reward: built for
-the Blind Path, where a reward ends a walk. Not run here.)
+    <PPO agent>-gpide       the paper's encoder: its smoothing rates, the sum
+                            of the last 64 inputs, and a learned projection,
+                            normalisation and decoder (see GPIDE below)
+(E147's -traces-reset keeps sums since the last reward: built for the Blind
+Path, where a reward ends a walk. Not run here.)
 
 ForagaxSquareWaveTwoBiome-v11, FOV 9: ActorCriticMLP, with the paper's
 (XFinal's) PPO sweep config. The plain PPO eval config is XFinal's, with its
@@ -39,6 +42,19 @@ TRACE_AGENTS = {
     "traces-obs": {"inputs": "action_reward_obs"},
 }
 
+# GPIDE as in the paper (Char & Schneider, 2023), its exponential-smoothing and
+# summation heads: smoothing weights 1, 0.9, 0.5, 0.25 and 0.1 on the new input
+# (decays 0 to 0.9; decay 0 is the input itself, so the change in observation
+# enters unsmoothed, the "D" of PID) and the sum of the last 64 inputs. Each
+# head is projected by a learned linear layer, normalised, and the heads are
+# decoded together (src/algorithms/nn/trace_encoder.py).
+GPIDE = {
+    "inputs": "action_reward_obs",
+    "decays": "0,0.1,0.5,0.75,0.9",
+    "sum_window": 64,
+    "encoder": "gpide",
+}
+
 SQUARE_WAVE = "ForagaxSquareWaveTwoBiome-v11/9"
 BIG = "ForagaxBig-v5/9"
 
@@ -64,7 +80,10 @@ def write_agent(directory, config):
 def with_traces(config, tag):
     config = json.loads(json.dumps(config))
     config["agent"] = f"{config['agent']}-{tag}"
-    config["metaParameters"]["input_traces"] = {**TRACE_AGENTS[tag], "decays": TRACE_DECAYS}
+    if tag == "gpide":
+        config["metaParameters"]["input_traces"] = GPIDE
+    else:
+        config["metaParameters"]["input_traces"] = {**TRACE_AGENTS[tag], "decays": TRACE_DECAYS}
     return config
 
 
@@ -72,7 +91,7 @@ def main():
     # SquareWave: the paper's PPO
     xfinal = EXPERIMENTS / "XFinal"
     ppo = json.loads((xfinal / "foragax-sweep" / SQUARE_WAVE / "ActorCriticMLP.json").read_text())
-    for tag in TRACE_AGENTS:
+    for tag in [*TRACE_AGENTS, "gpide"]:
         write_agent(SQUARE_WAVE, with_traces(ppo, tag))
     tuned = (xfinal / "foragax" / SQUARE_WAVE / "ActorCriticMLP.json").read_text()
     write(ROOT / "foragax" / SQUARE_WAVE / "ActorCriticMLP.json", json.loads(tuned))
@@ -83,7 +102,7 @@ def main():
     )
     conv["agent"] = "ActorCriticConv"
     write_agent(BIG, json.loads(json.dumps(conv)))
-    for tag in TRACE_AGENTS:
+    for tag in [*TRACE_AGENTS, "gpide"]:
         write_agent(BIG, with_traces(conv, tag))
 
 

@@ -68,6 +68,11 @@
 #   traces-reset  and a second set, summed since the last reward: here that is
 #                 close to the agent's position, so it is told more than the rest
 #   traces-obs    of the last action and reward, the observation and its change
+#   gpide         the encoder of the paper these follow (Char & Schneider, 2023),
+#                 its smoothing and summation heads: faster rates (decays 0 to
+#                 0.9), the sum of the last 64 inputs, and a learned projection
+#                 of each trace, a normalisation and a decoder. Named
+#                 ActorCriticMLP-gpide; the others are ActorCriticMLP-<name>.
 #
 # To run a subset: CONDITIONS="straight turn4" bash experiments/E147-blind-path/foragax-sweep/slurm.sh
 # To sweep the input-trace agents alone:
@@ -81,7 +86,7 @@ SWEEP=experiments/E147-blind-path/foragax-sweep
 : "${CONDITIONS:=straight near2 turn2 turn4 long12 long16 long24 moving-k1 moving-k10 moving-k1000 turn2-no-fog turn2-pos turn4-no-fog turn4-pos long12-no-fog long12-pos long16-no-fog long16-pos long24-no-fog long24-pos moving-k10-no-fog moving-k10-pos switch-k1 switch-k10 switch-k1000 switch-k10-no-fog switch-k10-pos}"
 : "${WINDOWS:=1 4 8 16 32}"
 : "${AUX=dr act}"
-: "${TRACES=traces traces-reset traces-obs}"
+: "${TRACES=traces traces-reset traces-obs gpide}"
 : "${ONLY_TRACES=}"
 
 # Write the auxiliary-loss configs of every plain agent whose hypers have been

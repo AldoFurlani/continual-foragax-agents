@@ -73,6 +73,11 @@
 #   traces-reset  and a second set, summed since the last reward: here that is
 #                 close to the agent's position, so it is told more than the rest
 #   traces-obs    of the last action and reward, the observation and its change
+#   gpide         the encoder of the paper these follow (Char & Schneider, 2023),
+#                 its smoothing and summation heads: faster rates (decays 0 to
+#                 0.9), the sum of the last 64 inputs, and a learned projection
+#                 of each trace, a normalisation and a decoder. Named
+#                 ActorCriticMLP-gpide; the others are ActorCriticMLP-<name>.
 #
 # To run a subset: CONDITIONS="straight turn4" bash experiments/E147-blind-path/foragax/slurm.sh
 # To run the input-trace agents alone:
@@ -86,7 +91,7 @@ EVAL=experiments/E147-blind-path/foragax
 : "${AUX=dr act}"
 : "${FROZEN=RealTimeActorCriticMLP BPTTActorCriticMLP_T1 BPTTActorCriticMLP_T32}"
 : "${ONLY_FROZEN=}"
-: "${TRACES=traces traces-reset traces-obs}"
+: "${TRACES=traces traces-reset traces-obs gpide}"
 : "${ONLY_TRACES=}"
 
 # Write the frozen-RTU configs of every plain agent whose hypers have been

@@ -8,13 +8,17 @@
 # traces" in src/rtu_ppo.py). Nothing in its memory is learned.
 #   <PPO agent>-traces      traces of the last action and reward
 #   <PPO agent>-traces-obs  and of the observation and its change
+#   <PPO agent>-gpide       the encoder of the paper these follow (Char &
+#                           Schneider, 2023): faster rates (decays 0 to 0.9),
+#                           the sum of the last 64 inputs, and a learned
+#                           projection of each trace, a normalisation and a decoder
 #
-#   square-wave  ActorCriticMLP-traces, -traces-obs, FOV 9, with the paper's
+#   square-wave  ActorCriticMLP-traces, -traces-obs, -gpide, FOV 9, with the paper's
 #                (XFinal's) PPO sweep config. Plain PPO is not swept again: its
 #                eval uses XFinal's selected hypers.
 #   big          ActorCriticConv (plain conv PPO: RTU-PPO Conv's network
 #                without the RTU, not run before on this setting),
-#                ActorCriticConv-traces, -traces-obs, FOV 9, with E141's config
+#                ActorCriticConv-traces, -traces-obs, -gpide, FOV 9, with E141's config
 #
 # To run a subset: ENVS="square-wave" bash experiments/E149-input-traces/foragax-sweep/slurm.sh
 #
@@ -33,12 +37,12 @@ python experiments/E149-input-traces/make_configs.py
 for env in $ENVS; do
     case $env in
         square-wave)
-            for agent in ActorCriticMLP-traces ActorCriticMLP-traces-obs; do
+            for agent in ActorCriticMLP-traces ActorCriticMLP-traces-obs ActorCriticMLP-gpide; do
                 python scripts/slurm.py $GPU --tasks 54 --time 03:00:00 -e $SWEEP/ForagaxSquareWaveTwoBiome-v11/9/$agent.json
             done
             ;;
         big)
-            for agent in ActorCriticConv ActorCriticConv-traces ActorCriticConv-traces-obs; do
+            for agent in ActorCriticConv ActorCriticConv-traces ActorCriticConv-traces-obs ActorCriticConv-gpide; do
                 python scripts/slurm.py $GPU --tasks 24 --time 03:00:00 -e $SWEEP/ForagaxBig-v5/9/$agent.json
             done
             ;;

@@ -6,6 +6,7 @@ import numpy as np
 from flax.linen.initializers import constant, orthogonal
 
 from algorithms.nn.activations import get_activation
+from algorithms.nn.trace_encoder import encode_traces
 
 
 class ActorCriticConv(nn.Module):
@@ -16,6 +17,9 @@ class ActorCriticConv(nn.Module):
     cont: bool = False
     use_sinusoidal_encoding: bool = False
     use_reward_trace: bool = False
+    # > 0: the reward-trace input holds this many heads of input traces, to be
+    # encoded as in GPIDE (trace_encoder.py), separately for actor and critic.
+    trace_heads: int = 0
     use_layernorm: bool = False
     conv: str = "Conv2D"
 
@@ -31,8 +35,16 @@ class ActorCriticConv(nn.Module):
         last_reward_plus = last_reward
         if self.use_sinusoidal_encoding:
             last_reward_plus = jnp.concatenate((last_reward_plus, sine, cosine), axis=-1)
-        if self.use_reward_trace:
-            last_reward_plus = jnp.concatenate((last_reward_plus, reward_trace), axis=-1)
+        actor_plus = critic_plus = last_reward_plus
+        if self.use_reward_trace and self.trace_heads > 0:
+            actor_plus = jnp.concatenate(
+                (last_reward_plus, encode_traces(reward_trace, self.trace_heads, "actor")), axis=-1
+            )
+            critic_plus = jnp.concatenate(
+                (last_reward_plus, encode_traces(reward_trace, self.trace_heads, "critic")), axis=-1
+            )
+        elif self.use_reward_trace:
+            actor_plus = critic_plus = jnp.concatenate((last_reward_plus, reward_trace), axis=-1)
 
         # Actor conv stack
         actor_embedding = obs
@@ -52,7 +64,7 @@ class ActorCriticConv(nn.Module):
         if self.use_layernorm:
             actor_embedding = nn.LayerNorm(epsilon=1e-05, name="actor_layernorm2")(actor_embedding)
         actor_embedding = activation(actor_embedding)
-        actor_embedding = jnp.concatenate((actor_embedding, last_action_encoded, last_reward_plus), axis=-1)
+        actor_embedding = jnp.concatenate((actor_embedding, last_action_encoded, actor_plus), axis=-1)
 
         # Critic conv stack
         critic_embedding = obs
@@ -72,7 +84,7 @@ class ActorCriticConv(nn.Module):
         if self.use_layernorm:
             critic_embedding = nn.LayerNorm(epsilon=1e-05, name="critic_layernorm2")(critic_embedding)
         critic_embedding = activation(critic_embedding)
-        critic_embedding = jnp.concatenate((critic_embedding, last_action_encoded, last_reward_plus), axis=-1)
+        critic_embedding = jnp.concatenate((critic_embedding, last_action_encoded, critic_plus), axis=-1)
 
         actor_embedding = nn.Dense(
             self.d_hidden,

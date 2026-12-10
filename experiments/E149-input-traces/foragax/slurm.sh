@@ -9,6 +9,10 @@
 # traces" in src/rtu_ppo.py). Nothing in its memory is learned.
 #   <PPO agent>-traces      traces of the last action and reward
 #   <PPO agent>-traces-obs  and of the observation and its change
+#   <PPO agent>-gpide       the encoder of the paper these follow (Char &
+#                           Schneider, 2023): faster rates (decays 0 to 0.9),
+#                           the sum of the last 64 inputs, and a learned
+#                           projection of each trace, a normalisation and a decoder
 #
 #   square-wave  ActorCriticMLP (plain PPO at the paper's selected hypers, run
 #                again here), ActorCriticMLP-traces, -traces-obs
@@ -46,12 +50,12 @@ sys.exit(swept(json.load(open(sys.argv[1]))['metaParameters']))" "$config"; then
 for env in $ENVS; do
     case $env in
         square-wave)
-            for agent in ActorCriticMLP ActorCriticMLP-traces ActorCriticMLP-traces-obs; do
+            for agent in ActorCriticMLP ActorCriticMLP-traces ActorCriticMLP-traces-obs ActorCriticMLP-gpide; do
                 submit $EVAL/ForagaxSquareWaveTwoBiome-v11/9/$agent.json $GPU --tasks 15 --time 06:00:00
             done
             ;;
         big)
-            for agent in ActorCriticConv ActorCriticConv-traces ActorCriticConv-traces-obs; do
+            for agent in ActorCriticConv ActorCriticConv-traces ActorCriticConv-traces-obs ActorCriticConv-gpide; do
                 submit $EVAL/ForagaxBig-v5/9/$agent.json $GPU --tasks 24 --time 12:00:00
             done
             ;;

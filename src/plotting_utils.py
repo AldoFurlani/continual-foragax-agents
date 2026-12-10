@@ -226,6 +226,7 @@ for key in ["ActorCriticMLP", "ActorCriticConv"]:
     LABEL_MAP[f"{key}-traces"] = f"{LABEL_MAP[key]} + traces"
     LABEL_MAP[f"{key}-traces-reset"] = f"{LABEL_MAP[key]} + traces, reset on reward"
     LABEL_MAP[f"{key}-traces-obs"] = f"{LABEL_MAP[key]} + traces, with observation"
+    LABEL_MAP[f"{key}-gpide"] = f"{LABEL_MAP[key]} + GPIDE"
 
 # The frozen-RTU agents of E147 and E148: every RTU parameter left at its
 # initial value (<agent>-frozen), or only the decay r and rotation theta

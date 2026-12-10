@@ -6,6 +6,7 @@ import numpy as np
 from flax.linen.initializers import constant, orthogonal
 
 from algorithms.nn.activations import get_activation
+from algorithms.nn.trace_encoder import encode_traces
 
 
 class ActorCriticMLP(nn.Module):
@@ -16,6 +17,9 @@ class ActorCriticMLP(nn.Module):
     cont: bool = False
     use_sinusoidal_encoding: bool = False
     use_reward_trace: bool = False
+    # > 0: the reward-trace input holds this many heads of input traces, to be
+    # encoded as in GPIDE (trace_encoder.py), separately for actor and critic.
+    trace_heads: int = 0
     use_layernorm: bool = False
     use_middle_layer: bool = True
     use_midlayer_layernorm: bool = False
@@ -47,8 +51,18 @@ class ActorCriticMLP(nn.Module):
             last_reward_plus = jnp.concatenate(
                 (last_reward_plus, sine, cosine), axis=-1
             )
-        if self.use_reward_trace:
-            last_reward_plus = jnp.concatenate(
+        actor_plus = critic_plus = last_reward_plus
+        if self.use_reward_trace and self.trace_heads > 0:
+            actor_plus = jnp.concatenate(
+                (last_reward_plus, encode_traces(reward_trace, self.trace_heads, "actor")),
+                axis=-1,
+            )
+            critic_plus = jnp.concatenate(
+                (last_reward_plus, encode_traces(reward_trace, self.trace_heads, "critic")),
+                axis=-1,
+            )
+        elif self.use_reward_trace:
+            actor_plus = critic_plus = jnp.concatenate(
                 (last_reward_plus, reward_trace), axis=-1
             )
 
@@ -65,7 +79,7 @@ class ActorCriticMLP(nn.Module):
         # Plasticity probe (pre-tanh for tanh, post-ReLU for relu).
         actor_embedding = self._sow_act(actor_embedding, "actor_pre1", activation)
         actor_embedding = jnp.concatenate(
-            (actor_embedding, last_action_encoded, last_reward_plus), axis=-1
+            (actor_embedding, last_action_encoded, actor_plus), axis=-1
         )
 
         critic_embedding = nn.Dense(
@@ -78,7 +92,7 @@ class ActorCriticMLP(nn.Module):
             critic_embedding = nn.LayerNorm(name="critic_layernorm1")(critic_embedding)
         critic_embedding = self._sow_act(critic_embedding, "critic_pre1", activation)
         critic_embedding = jnp.concatenate(
-            (critic_embedding, last_action_encoded, last_reward_plus), axis=-1
+            (critic_embedding, last_action_encoded, critic_plus), axis=-1
         )
 
         if self.use_middle_layer:
