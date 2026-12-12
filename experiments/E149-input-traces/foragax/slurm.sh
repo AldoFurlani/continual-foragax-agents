@@ -55,9 +55,16 @@ for env in $ENVS; do
             done
             ;;
         big)
-            for agent in ActorCriticConv ActorCriticConv-traces ActorCriticConv-traces-obs ActorCriticConv-gpide; do
+            # 24 runs per GPU: ActorCriticConv and -traces took about 5.5h.
+            # -traces-obs (2,455 extra inputs) did not finish in 12h at 24 per
+            # GPU; halved here in case it was short of GPU memory too.
+            for agent in ActorCriticConv ActorCriticConv-traces; do
                 submit $EVAL/ForagaxBig-v5/9/$agent.json $GPU --tasks 24 --time 12:00:00
             done
+            # -gpide at 24 per GPU died of RESOURCE_EXHAUSTED: XLA asked for
+            # 147 GiB (6.1 GiB per run) and the GPU has about 42 GiB, so 6.
+            submit $EVAL/ForagaxBig-v5/9/ActorCriticConv-traces-obs.json $GPU --tasks 12 --time 24:00:00
+            submit $EVAL/ForagaxBig-v5/9/ActorCriticConv-gpide.json $GPU --tasks 6 --time 24:00:00
             ;;
         *) echo "unknown environment: $env (square-wave, big)" ;;
     esac
