@@ -60,14 +60,13 @@ for env in $ENVS; do
             # per job ActorCriticConv wanted 59.5 GiB (4 GiB a run) and stayed
             # at 0.004 reward, where the same setting reaches 0.07 in a 1M run.
             # The warning to look for in $SCRATCH/job_output_<jobid>.txt is
-            # "Can't reduce memory use". -gpide wanted 6.1 GiB a run;
-            # -traces-obs has not been measured.
+            # "Can't reduce memory use". -traces-obs fits at 6 per GPU.
+            # -gpide wanted 58.8 GiB at 6 (9.8 GiB a run), so 3.
             for agent in ActorCriticConv ActorCriticConv-traces; do
                 submit $EVAL/ForagaxBig-v5/9/$agent.json $GPU --tasks 8 --time 12:00:00
             done
-            for agent in ActorCriticConv-traces-obs ActorCriticConv-gpide; do
-                submit $EVAL/ForagaxBig-v5/9/$agent.json $GPU --tasks 6 --time 24:00:00
-            done
+            submit $EVAL/ForagaxBig-v5/9/ActorCriticConv-traces-obs.json $GPU --tasks 6 --time 24:00:00
+            submit $EVAL/ForagaxBig-v5/9/ActorCriticConv-gpide.json $GPU --tasks 3 --time 24:00:00
             ;;
         *) echo "unknown environment: $env (square-wave, big)" ;;
     esac
