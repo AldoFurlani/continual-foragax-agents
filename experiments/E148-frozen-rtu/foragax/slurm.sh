@@ -63,8 +63,12 @@ sys.exit(swept(json.load(open(sys.argv[1]))['metaParameters']))" "$config"; then
 for env in $ENVS; do
     case $env in
         big)
+            # RTU-PPO Conv at 8 per GPU. At 15 per job XLA wanted 63.9 GiB (4.3
+            # GiB a run) on a GPU with about 41 GiB: the job did not die, but no
+            # run learned (reward 0 from 100k steps on). The warning to look for
+            # in $SCRATCH/job_output_<jobid>.txt is "Can't reduce memory use".
             for tag in frozen frozen-rec; do
-                submit experiments/E141-unending-forager/foragax/ForagaxBig-v5/9/RealTimeActorCriticConv-$tag.json $GPU --tasks 24 --time 12:00:00
+                submit experiments/E141-unending-forager/foragax/ForagaxBig-v5/9/RealTimeActorCriticConv-$tag.json $GPU --tasks 8 --time 12:00:00
                 for T in 1 2 16; do
                     submit experiments/E142-bptt/foragax/ForagaxBig-v5/9/BPTTActorCriticConv_T$T-$tag.json $GPU --tasks 20 --time 12:00:00
                 done
