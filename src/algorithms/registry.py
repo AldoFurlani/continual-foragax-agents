@@ -17,6 +17,7 @@ from algorithms.nn.DRQN import DRQN
 from algorithms.nn.PT_DQN import PT_DQN
 from algorithms.nn.EQRC import EQRC
 from algorithms.nn.MADRQN import MADRQN
+from algorithms.nn.FPP_DRQN import FPP_DRQN
 from algorithms.RandomAgent import RandomAgent
 from algorithms.SearchAgent import SearchAgent
 from algorithms.tc.ESARSA import ESARSA
@@ -39,6 +40,9 @@ def getAgent(name) -> Type[BaseAgent]:
 
     if name.startswith("DRQN"):
         return DRQN
+
+    if name.startswith("FPP_DRQN") or name.startswith("FPP-DRQN"):
+        return FPP_DRQN
 
     if name.startswith("AADRQN"):
         return AADRQN
