@@ -10,6 +10,8 @@
 # `hidden` holds the recurrent state at each sequence's FIRST step, shaped
 # (seq_batch, d_hidden).  The real-time class instead reads its leading axis as
 # a batch of independent timesteps with one stored carry each.
+from typing import Any, Dict
+
 import distrax
 import flax.linen as nn
 import jax.numpy as jnp
@@ -32,6 +34,7 @@ class BPTTActorCriticConv(nn.Module):
     use_reward_trace: bool = False
     use_layernorm: bool = False
     conv: str = "Conv2D"
+    detach_carry: bool = False
 
     @nn.compact
     def __call__(self, hidden, obs):
@@ -150,17 +153,24 @@ class BPTTActorCriticConv(nn.Module):
         # Recurrence: restore the time axis, unroll, then fold it away again.
         # The carry entering the scan is a plain array, so the gradient path
         # through it terminates here -- this boundary is the T in T-BPTT.
+        if self.detach_carry and self.rtu_type != "linear_rtu":
+            raise ValueError("detach_carry requires linear_rtu")
+        scan_options: Dict[str, Any] = (
+            {"detach_carry": True} if self.detach_carry else {}
+        )
         actor_hidden, actor_embedding = seq_model(
             self.d_hidden,
             params_type="exp_exp",
             activation=rtu_activation,
             name="actor_rtu",
+            **scan_options,
         )(actor_hidden, unfold(actor_embedding))
         critic_hidden, critic_embedding = seq_model(
             self.d_hidden,
             params_type="exp_exp",
             activation=rtu_activation,
             name="critic_rtu",
+            **scan_options,
         )(critic_hidden, unfold(critic_embedding))
         actor_embedding = fold(actor_embedding)
         critic_embedding = fold(critic_embedding)

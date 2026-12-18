@@ -11,9 +11,14 @@ RTUs variations
 from flax import linen as nn
 import jax
 import jax.numpy as jnp
-import flax
-from typing import Callable, Any, Tuple, Iterable, Optional
-from algorithms.nn.rtus.rtus_utils import *
+from flax.core.frozen_dict import unfreeze
+from typing import Any, Tuple
+from algorithms.nn.rtus.rtus_utils import (
+    act_options,
+    d_g_phi,
+    g_phi_options,
+    init_options,
+)
 
 PRNGKey = Any
 Shape = Tuple[int, ...]
@@ -28,8 +33,13 @@ class LinearRTUs(nn.Module):
     stable_r: bool = False  # if True, clip r to be \in (eps,1]
     activation: str = "relu"  # activation function for the output, applied on the output not the recurrent state
 
+    detach_carry: bool = False
+
     @nn.compact
     def __call__(self, h_tminus1, x_t):
+        # Keep the forward recurrence and the current input's gradient intact.
+        if self.detach_carry:
+            h_tminus1 = jax.lax.stop_gradient(h_tminus1)
         ## x_t.shape = (batch_size, n_features), h_tminus1.shape = ((batch_size, n_hiddens),(batch_size, n_hiddens))
         h_tminus1_c1, h_tminus1_c2 = h_tminus1
 
@@ -68,10 +78,10 @@ class LinearRTUs(nn.Module):
 
 """
 # Linear RTUs with gradient corrections in forward pass
-grad memory: dh_c1_{t-1}/d w_r #0, dh_c2_{t-1}/d w_r #1,  
+grad memory: dh_c1_{t-1}/d w_r #0, dh_c2_{t-1}/d w_r #1,
              dh_c1_{t-1}/d w_theta #2, dh_c2_{t-1}/d w_theta #3,
-             dh_c1_{t-1}/d w_c1_x #4, dh_c2_{t-1}/d w_c1_x #5,  
-             dh_c1_{t-1}/d w_c2_x #6, dh_c2_{t-1}/d w_c2_x #7, 
+             dh_c1_{t-1}/d w_c1_x #4, dh_c2_{t-1}/d w_c1_x #5,
+             dh_c1_{t-1}/d w_c2_x #6, dh_c2_{t-1}/d w_c2_x #7,
 
 dh_c*/d w_r.shape = (batch_size, n_hidden)
 dh_c*/d w_theta.shape = (batch_size, n_hidden)
@@ -235,7 +245,7 @@ class RealTimeLinearRTUs(nn.Module):
                 jnp.expand_dims(d_output_d_h1, 1) * new_grad_memory[6]
                 + jnp.expand_dims(d_output_d_h2, 1) * new_grad_memory[7]
             )
-            params_t1 = flax.core.unfreeze(params_t)
+            params_t1 = unfreeze(params_t)
             params_t1["params"]["r_param"] = jnp.expand_dims(jnp.sum(correct_w_r, 0), 0)
             params_t1["params"]["theta_param"] = jnp.expand_dims(
                 jnp.sum(correct_w_theta, 0), 0

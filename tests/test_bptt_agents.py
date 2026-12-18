@@ -355,3 +355,29 @@ class TestPreNormStackedTopology:
             "temporal path died with the MLP zeroed -- rtu_proj is not "
             "providing the RTU a route to the stream"
         )
+
+
+def test_detach_carry_blocks_only_temporal_encoder_credit():
+    net = _build(BPTTActorCriticConv, "linear_rtu", conv="PConv2DConv2D", use_layernorm=True)
+    detached = net.clone(detach_carry=True)
+    carry = _memory(BPTTActorCriticConv, 3)
+    obs = _obs(2, 3, jax.random.PRNGKey(12))
+    params = net.init(jax.random.PRNGKey(13), carry, obs)
+
+    def outputs(model, images):
+        state, pi, value = model.apply(params, carry, (images, *obs[1:]))
+        return state, pi.logits, value
+
+    for a, b in zip(jax.tree.leaves(outputs(net, obs[0])),
+                    jax.tree.leaves(outputs(detached, obs[0])), strict=True):
+        assert jnp.allclose(a, b)
+
+    for branch in (1, 2):  # actor and critic
+        def grads(model):
+            return jax.grad(lambda images: outputs(model, images)[branch][1, :, ...].sum())(obs[0])
+
+        normal, blocked = grads(net), grads(detached)
+        assert jnp.any(normal[0] != 0)
+        assert jnp.all(blocked[0] == 0)
+        assert jnp.any(blocked[1] != 0)
+        assert jnp.allclose(normal[1], blocked[1])

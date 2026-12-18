@@ -177,6 +177,8 @@ class BPTTLRTUs(nn.Module):
     stable_r: bool = False  # if True, clip r to be \in (eps,1]
     activation: str = "relu"
 
+    detach_carry: bool = False
+
     @nn.compact
     def __call__(self, c, xs):
         # xs.shape = (n_timesteps,batch_size,n_hiddens)
@@ -189,7 +191,8 @@ class BPTTLRTUs(nn.Module):
             out_axes=0,
         )
         return rtu_scan(
-            self.n_hidden, self.params_type, self.stable_r, self.activation
+            self.n_hidden, self.params_type, self.stable_r, self.activation,
+            detach_carry=self.detach_carry,
         )(c, xs)
 
     def initialize_state(self, batch_size=1):

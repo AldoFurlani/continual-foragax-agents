@@ -227,6 +227,8 @@ class TrainConfig:
     shrink_factor: float = 1.0
     noise_scale: float = 0.0
     aux_coef: float = 0.0
+    detach_carry: bool = struct.field(pytree_node=False, default=False)
+    rtrl_group_size: int = struct.field(pytree_node=False, default=1)
 
 
 class GymnaxEnvState(struct.PyTreeNode):
@@ -1293,7 +1295,12 @@ def create_minibaches(config: TrainConfig, hstate_batch, batch, rng, train_state
     batch = (batch_hstate, traj_batch, advantages, targets)
 
     rng, _rng = jax.random.split(rng)
-    permutation = jax.random.permutation(_rng, config.rollout_steps)
+    # Match BPTT chunk membership without unrolling RTRL. Each transition
+    # keeps its own rollout carry and derivative traces.
+    group = config.rtrl_group_size
+    permutation = jax.random.permutation(_rng, config.rollout_steps // group)
+    if group > 1:
+        permutation = (permutation[:, None] * group + jnp.arange(group)).reshape(-1)
     shuffled_batch = jax.tree_util.tree_map(
         lambda x: jnp.take(x, permutation, axis=0), batch
     )
@@ -1477,6 +1484,15 @@ def experiment(rng, config: TrainConfig):
             )
 
     kwargs = {}
+    if config.detach_carry:
+        if _agent_class is not BPTTActorCriticConv:
+            raise ValueError("detach_carry requires BPTTActorCriticConv")
+        kwargs["detach_carry"] = True
+    if config.rtrl_group_size != 1:
+        if _agent_class is not RealTimeActorCriticConv or config.rtrl_group_size < 1:
+            raise ValueError("rtrl_group_size requires RealTimeActorCriticConv and a positive size")
+        if config.rollout_steps % (config.num_mini_batch * config.rtrl_group_size):
+            raise ValueError("rtrl_group_size must divide the minibatch size")
     if config.sparsity is not None:
         kwargs["sparsity"] = config.sparsity
     if config.spectral_radius is not None:
@@ -2559,6 +2575,8 @@ def main():
             # T-BPTT window; 1 (no truncation window) for every non-BPTT agent,
             # which never reads it. Validated in experiment().
             seq_len=int(hypers.get("seq_len", 1)),
+            detach_carry=bool(hypers.get("detach_carry", False)),
+            rtrl_group_size=int(hypers.get("rtrl_group_size", 1)),
             aux_task=str(hypers.get("aux_task", "none")),
             aux_coef=float(hypers.get("aux_coef", 0.0)),
             freeze_rtu=str(hypers.get("freeze_rtu", "none")),
