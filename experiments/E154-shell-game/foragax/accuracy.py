@@ -18,6 +18,14 @@ have finished (no process_data.py needed):
     python experiments/E154-shell-game/foragax/accuracy.py
 It writes accuracy.csv (one row per condition and agent) and seeds.csv (one row
 per run) next to the results, under results/E154-shell-game/foragax/.
+
+On the sweep, where an agent's runs are 27 settings x 10 seeds:
+    python experiments/E154-shell-game/foragax/accuracy.py --sweep
+reads results/E154-shell-game/foragax-sweep and reports each agent at its best
+setting, the one with the highest first_guess_late (run index % 27 is the
+setting, as PyExpUtils numbers them). The best of 27 is picked on the same runs
+it is reported on, so it flatters every agent a little; "setting" is the
+permutation index of that setting.
 """
 
 import argparse
@@ -71,8 +79,11 @@ def mean_se(values):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--results", default=str(ROOT / "results/E154-shell-game/foragax"))
+    parser.add_argument("--sweep", action="store_true", help="read the sweep; best setting per agent")
+    parser.add_argument("--settings", type=int, default=27, help="settings per agent in the sweep")
     args = parser.parse_args()
-    results = Path(args.results)
+    results = Path(args.results + "-sweep" if args.sweep else args.results)
+    settings = args.settings if args.sweep else 1
 
     seeds, summary = [], []
     for condition in sorted(p for p in results.glob("ForagaxShellGame-v1-*") if p.is_dir()):
@@ -81,14 +92,22 @@ def main():
             continue
         swaps = int(match.group(1))
         for agent in sorted(p for p in condition.glob("*/*") if (p / "data").is_dir()):
-            rows = []
+            by_setting = {}
             for path in sorted(agent.glob("data/*.npz"), key=lambda p: int(p.stem)):
                 row = run_row(path)
-                rows.append(row)
-                seeds.append({"condition": condition.name, "agent": agent.name, "run": path.stem, **row})
-            if not rows:
+                setting = int(path.stem) % settings
+                by_setting.setdefault(setting, []).append(row)
+                seeds.append({"condition": condition.name, "agent": agent.name, "run": path.stem, "setting": setting, **row})
+            if not by_setting:
                 continue
-            line = {"condition": condition.name, "agent": agent.name, "seeds": len(rows)}
+
+            def late(setting):
+                value = mean_se([row["first_guess_late"] for row in by_setting[setting]])[0]
+                return -np.inf if np.isnan(value) else value
+
+            setting = max(by_setting, key=late)
+            rows = by_setting[setting]
+            line = {"condition": condition.name, "agent": agent.name, "setting": setting, "seeds": len(rows)}
             for key in ("first_guess", "first_guess_late", "reward"):
                 line[key], line[f"{key}_se"] = mean_se([row[key] for row in rows])
             line["best"], line["guessing"] = best_reward(swaps), guessing_reward(swaps)
