@@ -26,7 +26,7 @@
 # BPTTActorCriticMLP_T64 is the same network trained by backprop, on CPU.
 set -eu
 SWEEP=experiments/E154-shell-game/foragax-sweep
-: "${CONDITIONS:=swap-k1 swap-k4 swap-k16 swap-k64 absolute-k1 absolute-k4 absolute-k16 absolute-k64}"
+: "${CONDITIONS:=swap-k1 swap-k4 swap-k16 swap-k64 absolute-k1 absolute-k4 absolute-k16 absolute-k64 swap-k1to16 absolute-k1to16}"
 : "${AGENTS:=ActorCriticMLP ActorCriticMLP-traces-obs ActorCriticMLP-gpide BPTTActorCriticMLP_T64 BPTTActorCriticGRU_T4 BPTTActorCriticGRU_T16 BPTTActorCriticGRU_T64}"
 : "${GPU_AGENTS=}"
 : "${RUNS:=10}"

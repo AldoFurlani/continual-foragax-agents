@@ -28,10 +28,11 @@ AGENTS="ActorCriticMLP ActorCriticMLP-traces-obs ActorCriticMLP-gpide RealTimeAc
 FROZEN_AGENTS="RealTimeActorCriticMLP BPTTActorCriticMLP_T64 \
     BPTTActorCriticGRU_T4 BPTTActorCriticGRU_T16 BPTTActorCriticGRU_T64"
 
-lines() {  # lines <swaps> -> the two reference lines
+lines() {  # lines <swaps, or <min>to<max>> -> the two reference lines
     $PY -c "
 import sys
-k = int(sys.argv[1])
+ends = [int(n) for n in sys.argv[1].split('to')]
+k = sum(ends) / len(ends)  # the mean cycle length
 print(f'{(0.1 * k + 1) / (k + 1):.4f}:Best {(0.1 * k - 0.5) / (k + 2.5):.4f}:Guessing')" "$1"
 }
 
@@ -58,7 +59,7 @@ curve() {  # curve <condition directory> <plot name> <reference lines> <series..
     mv $EVAL/$dir/plots/${dir}_$plot.pdf $OUT/${dir#ForagaxShellGame-v1-}/$plot.pdf
 }
 
-for name in swap-k1 swap-k4 swap-k16 swap-k64 absolute-k1 absolute-k4 absolute-k16 absolute-k64; do
+for name in swap-k1 swap-k4 swap-k16 swap-k64 absolute-k1 absolute-k4 absolute-k16 absolute-k64 swap-k1to16 absolute-k1to16; do
     dir=ForagaxShellGame-v1-$name
     data=results/E154-shell-game/foragax/$dir/data.parquet
     if [ ! -f $data ]; then

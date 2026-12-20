@@ -14,6 +14,8 @@
 #   swap-k<n>      each cue says two neighbouring rooms have swapped, so the
 #                  agent has to apply it to the room it remembers
 #   absolute-k<n>  the control: each cue says which room the prize is in now
+#   <cue>-k1to16   each cycle has 1 to 16 cues, drawn afresh (best 0.195,
+#                  guessing 0.032)
 # n = 1, 4, 16, 64 cues a cycle. Best average reward (0.1 for each cue step's
 # morel, 1 for the prize): 0.550, 0.280, 0.153, 0.114. Collecting the morels
 # and guessing the room: -0.114, -0.015, 0.059, 0.089. accuracy.py reports the
@@ -44,7 +46,7 @@
 #   GPU_AGENTS="RealTimeActorCriticMLP RealTimeActorCriticMLP-frozen" AGENTS="" FROZEN="" bash .../slurm.sh
 set -eu
 EVAL=experiments/E154-shell-game/foragax
-: "${CONDITIONS:=swap-k1 swap-k4 swap-k16 swap-k64 absolute-k1 absolute-k4 absolute-k16 absolute-k64}"
+: "${CONDITIONS:=swap-k1 swap-k4 swap-k16 swap-k64 absolute-k1 absolute-k4 absolute-k16 absolute-k64 swap-k1to16 absolute-k1to16}"
 : "${AGENTS:=ActorCriticMLP ActorCriticMLP-traces-obs ActorCriticMLP-gpide BPTTActorCriticMLP_T64 BPTTActorCriticGRU_T4 BPTTActorCriticGRU_T16 BPTTActorCriticGRU_T64}"
 : "${FROZEN=BPTTActorCriticMLP_T64 BPTTActorCriticGRU_T4 BPTTActorCriticGRU_T16 BPTTActorCriticGRU_T64}"
 : "${GPU_AGENTS=}"

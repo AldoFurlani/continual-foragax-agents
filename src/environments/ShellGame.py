@@ -17,6 +17,12 @@ cue steps and then a go phase:
   go phase tells the agent where the prize is, and every cycle starts from a
   known room.
 
+``swaps_min`` makes the cycles of unequal length: each has a number of cue
+steps drawn afresh, uniformly from ``swaps_min`` to ``swaps``. Nothing tells
+the agent which cue step is the last. Short cycles are where following the
+prize is learned (after one swap the prize is where it was half the time, so
+even a partial memory pays); long ones are where it is tested.
+
 ``cue`` sets what the oyster says:
 
 - ``"swap"``: two neighbouring rooms have exchanged their contents. The oyster
@@ -37,11 +43,12 @@ about 0.75 * (``food_reward`` - ``penalty``) a step.
 Best average reward, knowing the prize: (swaps * food_reward + prize_reward) /
 (swaps + 1). Collecting every morel but guessing the room, each room tried
 once: (swaps * food_reward + prize_reward + 1.5 * penalty) / (swaps + 2.5).
+With ``swaps_min``, put the mean cycle length for ``swaps``.
 
 What a run saves about each step (the info keys rtu_ppo.py writes to disk):
 
-- ``biome_id``: the step of the cycle, 0 to swaps - 1 on a cue step and
-  ``swaps`` in the go phase.
+- ``biome_id``: the step of the cycle, counting from 0 over the cue steps;
+  in the go phase, the number of cue steps the cycle had.
 - ``object_collected_id``: what the move did,
     -1  cue step, morel missed        0  cue step, morel collected
      1  go, first guess, prize        2  go, first guess, wrong
@@ -94,7 +101,8 @@ MISSED, COLLECTED, FIRST_RIGHT, FIRST_WRONG, LATER_RIGHT, LATER_WRONG = -1, 0, 1
 @struct.dataclass
 class ShellGameEnvState(EnvState):
     prize: jax.Array  # room of the prize, 0 to 3 (the action that enters it)
-    phase_step: jax.Array  # 0 to swaps - 1: cue step; swaps: go phase
+    cycle_swaps: jax.Array  # cue steps in this cycle
+    phase_step: jax.Array  # 0 to cycle_swaps - 1: cue step; cycle_swaps: go phase
     food: jax.Array  # direction of the morel on a cue step
     cue: jax.Array  # the cue on a cue step: a swap, or a room
     guesses: jax.Array  # wrong guesses so far in this go phase
@@ -121,13 +129,14 @@ def apply_cue(cue_type: str, cue: jax.Array, prize: jax.Array) -> jax.Array:
     return cue
 
 
-def best_reward(swaps: int, food_reward: float = 0.1, prize_reward: float = 1.0) -> float:
-    """Average reward of an agent that always knows the prize's room."""
+def best_reward(swaps: float, food_reward: float = 0.1, prize_reward: float = 1.0) -> float:
+    """Average reward of an agent that always knows the prize's room. ``swaps``
+    is the number of cue steps in a cycle, or its mean if cycles vary."""
     return (swaps * food_reward + prize_reward) / (swaps + 1)
 
 
 def guessing_reward(
-    swaps: int, food_reward: float = 0.1, prize_reward: float = 1.0, penalty: float = -1.0
+    swaps: float, food_reward: float = 0.1, prize_reward: float = 1.0, penalty: float = -1.0
 ) -> float:
     """Average reward of an agent that collects every morel and then tries the
     rooms in a random order: 1.5 wrong guesses a cycle on average."""
@@ -144,6 +153,7 @@ class ShellGameForagaxEnv(ForagaxEnv):
         observation_type: str = "color",
         cue: str = "swap",
         swaps: int = 4,
+        swaps_min: Union[int, None] = None,
         food_reward: float = 0.1,
         prize_reward: float = 1.0,
         penalty: float = -1.0,
@@ -154,6 +164,9 @@ class ShellGameForagaxEnv(ForagaxEnv):
             raise ValueError("swaps must be at least 1")
         self.cue_type = cue
         self.swaps = int(swaps)
+        self.swaps_min = self.swaps if swaps_min is None else int(swaps_min)
+        if not 1 <= self.swaps_min <= self.swaps:
+            raise ValueError("swaps_min must be between 1 and swaps")
         self.food_reward = float(food_reward)
         self.prize_reward = float(prize_reward)
         self.penalty = float(penalty)
@@ -195,10 +208,11 @@ class ShellGameForagaxEnv(ForagaxEnv):
         )
         self.hub = jnp.array(HUB, dtype=jnp.int32)
 
-    def _objects(self, phase_step: jax.Array, food: jax.Array, cue: jax.Array) -> ObjectState:
-        """The world as the agent sees it: a morel and an oyster on a cue step,
-        nothing in the go phase."""
-        shown = phase_step < self.swaps
+    def _objects(
+        self, shown: jax.Array, food: jax.Array, cue: jax.Array
+    ) -> ObjectState:
+        """The world as the agent sees it: a morel and an oyster on a cue step
+        (``shown``), nothing in the go phase."""
         grid = jnp.zeros((SIZE, SIZE), dtype=ID_DTYPE)
         food_cell = self.hub + DIRECTIONS[food]
         cue_cell = self.hub + cue_offset(self.cue_type, cue)
@@ -226,11 +240,15 @@ class ShellGameForagaxEnv(ForagaxEnv):
         food = jax.random.randint(food_key, (), 0, ROOMS).astype(jnp.int32)
         return cue, food
 
+    def _draw_length(self, key: jax.Array) -> jax.Array:
+        """The number of cue steps of a new cycle."""
+        return jax.random.randint(key, (), self.swaps_min, self.swaps + 1).astype(jnp.int32)
+
     def reset_env(
         self, key: jax.Array, params: EnvParams
     ) -> Tuple[jax.Array, ShellGameEnvState]:
         """Reset environment state: the first cue step of the first cycle."""
-        prize_key, draw_key = jax.random.split(key)
+        prize_key, draw_key, length_key = jax.random.split(key, 3)
         prize = jax.random.randint(prize_key, (), 0, ROOMS).astype(jnp.int32)
         cue, food = self._draw(draw_key)
         prize = apply_cue(self.cue_type, cue, prize).astype(jnp.int32)
@@ -240,13 +258,14 @@ class ShellGameForagaxEnv(ForagaxEnv):
             time=jnp.array(0, dtype=jnp.int32),
             offset=jnp.array(0, dtype=jnp.int32),
             digestion_buffer=jnp.zeros((self.max_reward_delay,), dtype=REWARD_DTYPE),
-            object_state=self._objects(phase_step, food, cue),
+            object_state=self._objects(jnp.array(True), food, cue),
             biome_state=BiomeState(
                 consumption_count=jnp.zeros(1, dtype=ID_DTYPE),
                 total_objects=jnp.ones(1, dtype=ID_DTYPE),
                 generation=jnp.zeros(1, dtype=ID_DTYPE),
             ),
             prize=prize,
+            cycle_swaps=self._draw_length(length_key),
             phase_step=phase_step,
             food=food,
             cue=cue,
@@ -265,7 +284,8 @@ class ShellGameForagaxEnv(ForagaxEnv):
     ) -> Tuple[jax.Array, ShellGameEnvState, jax.Array, jax.Array, Dict[Any, Any]]:
         """Perform single timestep state transition."""
         action = jnp.asarray(action).astype(jnp.int32)
-        go = state.phase_step >= self.swaps
+        draw_key, length_key = jax.random.split(key)
+        go = state.phase_step >= state.cycle_swaps
         right = action == jnp.where(go, state.prize, state.food)
         reward = jnp.where(
             right,
@@ -287,8 +307,12 @@ class ShellGameForagaxEnv(ForagaxEnv):
         phase_step = jnp.where(
             go, jnp.where(right, 0, state.phase_step), state.phase_step + 1
         ).astype(jnp.int32)
-        new_cue_step = (phase_step < self.swaps) & (~go | right)
-        cue, food = self._draw(key)
+        # Finding the prize starts a cycle, of a length drawn afresh
+        cycle_swaps = jnp.where(
+            go & right, self._draw_length(length_key), state.cycle_swaps
+        ).astype(jnp.int32)
+        new_cue_step = (phase_step < cycle_swaps) & (~go | right)
+        cue, food = self._draw(draw_key)
         cue = jnp.where(new_cue_step, cue, state.cue)
         food = jnp.where(new_cue_step, food, state.food)
         prize = jnp.where(
@@ -309,9 +333,10 @@ class ShellGameForagaxEnv(ForagaxEnv):
             time=(state.time + 1).astype(jnp.int32),
             offset=state.offset,
             digestion_buffer=state.digestion_buffer,
-            object_state=self._objects(phase_step, food, cue),
+            object_state=self._objects(phase_step < cycle_swaps, food, cue),
             biome_state=state.biome_state,
             prize=prize,
+            cycle_swaps=cycle_swaps,
             phase_step=phase_step,
             food=food,
             cue=cue,

@@ -61,7 +61,7 @@ def learn(memory, action, reward):
 
 def oracle(env):
     def policy(memory, obs, state):
-        go = state.phase_step >= env.swaps
+        go = state.phase_step >= state.cycle_swaps
         return jnp.where(go, state.prize, state.food), memory
 
     return policy
@@ -125,13 +125,33 @@ def test_prize_moves_only_as_cued():
     def blind(memory, obs, state):
         """Tries the rooms in the same order in every go phase."""
         belief, tries, _ = memory
-        go = state.phase_step >= env.swaps
+        go = state.phase_step >= state.cycle_swaps
         return jnp.where(go, tries % ROOMS, state.food), (belief, tries, go)
 
     _, info, _ = play(env, blind, MEMORY)
     outcome = info["object_collected_id"]
     first = (outcome == FIRST_RIGHT).sum() / np.isin(outcome, [FIRST_RIGHT, FIRST_WRONG]).sum()
     assert 0.15 < first < 0.35
+
+
+@pytest.mark.parametrize("cue", ["swap", "absolute"])
+def test_cycles_of_unequal_length(cue):
+    """With swaps_min every cycle length from swaps_min to swaps turns up, the
+    go step records its cycle's length, and the cues still say every move."""
+    env = make(ENV_ID, cue=cue, swaps=16, swaps_min=1)
+    rewards, info, _ = play(env, tracker(env), MEMORY, steps=6000)
+    outcome, step = info["object_collected_id"], info["biome_id"]
+    found = np.flatnonzero((outcome == FIRST_RIGHT) | (outcome == LATER_RIGHT))
+    lengths = step[found]
+    assert set(lengths) == set(range(1, 17))
+    assert abs(lengths.mean() - 8.5) < 0.6
+    # The go step is the one after the cycle's last cue step
+    np.testing.assert_array_equal(step[found[1:] - 1], lengths[1:] - 1)
+    after = outcome[found[0] + 1 :]
+    assert not np.isin(after, [FIRST_WRONG, MISSED]).any()
+    whole = rewards[found[0] + 1 : found[-1] + 1]
+    cycles = len(found) - 1
+    np.testing.assert_allclose(whole.sum(), 0.1 * (len(whole) - cycles) + cycles, rtol=1e-5)
 
 
 def test_render():

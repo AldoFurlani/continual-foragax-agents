@@ -13,6 +13,12 @@ see src/environments/ShellGame.py) and reports, per condition and agent:
     best, guessing    the average reward of an agent that knows the prize's
                       room, and of one that collects the morels and guesses
 
+On the conditions whose cycles vary in length (-k1to16) it also reports
+first_guess_late by the number of swaps the cycle had (at 1, 2, 4, 8, 12 and
+16 in the table; every length in by_swaps.csv). An agent that applies each
+swap to the room it remembers is as good at 16 swaps as at 1; one that reads
+the answer off a summary of recent cues is not.
+
 Means over seeds, with the standard error. Run from the repo root once runs
 have finished (no process_data.py needed):
     python experiments/E154-shell-game/foragax/accuracy.py
@@ -57,15 +63,19 @@ def first_guess(outcome):
     return right / (right + wrong) if right + wrong else np.nan
 
 
-def run_row(path):
+def run_row(path, lengths):
+    """A run's measures, and its late first-guess accuracy at each cycle
+    length in ``lengths`` (the go step's biome_id is its cycle's length)."""
     with np.load(path) as data:
-        outcome, rewards = data["object_collected_id"], data["rewards"]
+        outcome, rewards, step = data["object_collected_id"], data["rewards"], data["biome_id"]
     late = len(outcome) - len(outcome) // 10
-    return {
+    row = {
         "first_guess": first_guess(outcome),
         "first_guess_late": first_guess(outcome[late:]),
         "reward": float(np.mean(rewards)),
     }
+    by_length = {n: first_guess(outcome[late:][step[late:] == n]) for n in lengths}
+    return row, by_length
 
 
 def mean_se(values):
@@ -85,18 +95,21 @@ def main():
     results = Path(args.results + "-sweep" if args.sweep else args.results)
     settings = args.settings if args.sweep else 1
 
-    seeds, summary = [], []
+    seeds, summary, by_swaps = [], [], []
     for condition in sorted(p for p in results.glob("ForagaxShellGame-v1-*") if p.is_dir()):
-        match = re.search(r"-k(\d+)$", condition.name)
+        match = re.search(r"-k(\d+)(?:to(\d+))?$", condition.name)
         if match is None:
             continue
-        swaps = int(match.group(1))
+        low, high = int(match.group(1)), int(match.group(2) or match.group(1))
+        swaps = (low + high) / 2  # the mean cycle length
+        lengths = range(low, high + 1) if high > low else []
         for agent in sorted(p for p in condition.glob("*/*") if (p / "data").is_dir()):
-            by_setting = {}
+            by_setting, lengths_of = {}, {}
             for path in sorted(agent.glob("data/*.npz"), key=lambda p: int(p.stem)):
-                row = run_row(path)
+                row, by_length = run_row(path, lengths)
                 setting = int(path.stem) % settings
                 by_setting.setdefault(setting, []).append(row)
+                lengths_of.setdefault(setting, []).append(by_length)
                 seeds.append({"condition": condition.name, "agent": agent.name, "run": path.stem, "setting": setting, **row})
             if not by_setting:
                 continue
@@ -112,10 +125,18 @@ def main():
                 line[key], line[f"{key}_se"] = mean_se([row[key] for row in rows])
             line["best"], line["guessing"] = best_reward(swaps), guessing_reward(swaps)
             summary.append(line)
+            for n in lengths:
+                mean, se = mean_se([run[n] for run in lengths_of[setting]])
+                by_swaps.append(
+                    {"condition": condition.name, "agent": agent.name, "setting": setting,
+                     "swaps": n, "first_guess_late": mean, "first_guess_late_se": se}
+                )
 
     if not summary:
         sys.exit(f"No runs under {results}")
-    for name, rows in (("seeds.csv", seeds), ("accuracy.csv", summary)):
+    for name, rows in (("seeds.csv", seeds), ("accuracy.csv", summary), ("by_swaps.csv", by_swaps)):
+        if not rows:
+            continue
         with open(results / name, "w", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=list(rows[0]))
             writer.writeheader()
@@ -133,7 +154,15 @@ def main():
             f"{line['first_guess_late']:>8.3f} ±{line['first_guess_late_se']:.3f}"
             f"{line['reward']:>9.4f} ±{line['reward_se']:.4f}"
         )
-    print(f"\nWrote {results / 'accuracy.csv'} and {results / 'seeds.csv'}")
+    shown = (1, 2, 4, 8, 12, 16)
+    table = {(r["condition"], r["agent"], r["swaps"]): r["first_guess_late"] for r in by_swaps}
+    for condition in sorted({r["condition"] for r in by_swaps}):
+        print(f"\n{condition}: late first-guess accuracy by number of swaps in the cycle")
+        print(f"  {'agent':<34}" + "".join(f"{n:>8}" for n in shown))
+        for agent in sorted({r["agent"] for r in by_swaps if r["condition"] == condition}):
+            cells = "".join(f"{table.get((condition, agent, n), np.nan):>8.3f}" for n in shown)
+            print(f"  {agent:<34}{cells}")
+    print(f"\nWrote accuracy.csv, seeds.csv and by_swaps.csv under {results}")
 
 
 if __name__ == "__main__":

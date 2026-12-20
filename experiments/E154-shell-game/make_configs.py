@@ -12,6 +12,13 @@ Conditions, one directory each (ForagaxShellGame-v1-<cue>-k<swaps>):
     swap-k1, -k4, -k16, -k64      the test: the cue is the swap
     absolute-k1, -k4, -k16, -k64  the control: the cue is the prize's new room,
                                   so only the last cue has to be kept
+    swap-k1to16, absolute-k1to16  each cycle has 1 to 16 cues, drawn afresh.
+                                  Added after the first sweep: at a fixed 4
+                                  cues or more no agent left chance on "swap"
+                                  in 400k steps, the GRUs included, while all
+                                  with a memory learned one swap. Short cycles
+                                  give the signal to learn from; accuracy.py
+                                  reports the long ones separately.
 
 Agents. Every config is E146's sweep config (the paper's XFinal one) or E142's
 T-BPTT one, with the environment block and the run length changed:
@@ -59,6 +66,10 @@ SWAPS = [1, 4, 16, 64]
 CONDITIONS = {
     f"{cue}-k{swaps}": {"cue": cue, "swaps": swaps} for cue in CUES for swaps in SWAPS
 }
+# Cycles of 1 to 16 cues
+CONDITIONS.update(
+    {f"{cue}-k1to16": {"cue": cue, "swaps": 16, "swaps_min": 1} for cue in CUES}
+)
 
 # T-BPTT windows; each must divide rollout_steps (2048), and num_mini_batch
 # (32) must divide the number of windows in a rollout.
