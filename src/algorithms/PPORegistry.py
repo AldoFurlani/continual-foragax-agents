@@ -2,6 +2,7 @@ from algorithms.nn.ACConv import ActorCriticConv
 from algorithms.nn.ACMLP import ActorCriticMLP
 from algorithms.nn.BPTTACConv import BPTTActorCriticConv
 from algorithms.nn.BPTTACConvStacked import BPTTActorCriticConvStacked
+from algorithms.nn.BPTTACGRU import BPTTActorCriticGRU
 from algorithms.nn.BPTTACMLP import BPTTActorCriticMLP
 from algorithms.nn.BPTTACMLPStacked import BPTTActorCriticMLPStacked
 from algorithms.nn.BPTTACMLPStackedPreNorm import BPTTActorCriticMLPStackedPreNorm
@@ -22,6 +23,10 @@ def getAgent(name):
     # real-time RTRL cell.  Checked first -- their names share no prefix with
     # the RealTime* family, so ordering here is for readability only.
     # Must precede the generic BPTTActorCriticConv prefix check.
+    # The GRU agent of E154; its name shares no prefix with the RTU ones.
+    if name.startswith("BPTTActorCriticGRU"):
+        return BPTTActorCriticGRU
+
     if name.startswith("BPTTActorCriticConvStacked"):
         return BPTTActorCriticConvStacked
 

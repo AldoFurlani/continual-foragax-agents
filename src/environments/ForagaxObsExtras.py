@@ -32,6 +32,7 @@ from foragax.registry import make as foragax_make
 from gymnax.environments import spaces
 
 from environments import BlindPath as blind_path
+from environments import ShellGame as shell_game
 from environments import TimedMorel as timed_morel
 
 
@@ -107,6 +108,8 @@ def make(env_id, agent_channel=False, patch_offsets=False, target_offset=False, 
         env = cast(ForagaxEnv, timed_morel.make(env_id, **kwargs))
     elif env_id == blind_path.ENV_ID:
         env = cast(ForagaxEnv, blind_path.make(env_id, **kwargs))
+    elif env_id == shell_game.ENV_ID:
+        env = cast(ForagaxEnv, shell_game.make(env_id, **kwargs))
     else:
         env = foragax_make(env_id, **kwargs)
     if not (agent_channel or patch_offsets or target_offset):

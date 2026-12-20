@@ -32,6 +32,7 @@ from algorithms.nn.ACConv import ActorCriticConv
 from algorithms.nn.ACMLP import ActorCriticMLP
 from algorithms.nn.BPTTACConv import BPTTActorCriticConv
 from algorithms.nn.BPTTACConvStacked import BPTTActorCriticConvStacked
+from algorithms.nn.BPTTACGRU import BPTTActorCriticGRU
 from algorithms.nn.BPTTACMLP import BPTTActorCriticMLP
 from algorithms.nn.BPTTACMLPStacked import BPTTActorCriticMLPStacked
 from algorithms.nn.BPTTACMLPStackedPreNorm import BPTTActorCriticMLPStackedPreNorm
@@ -313,10 +314,13 @@ def _param_labels(params, freeze_rtu="none"):
     """The optimizer of every parameter: "pi" (actor), "vf" (critic) or
     "frozen" (never updated). freeze_rtu freezes parameters of the RTUs, actor
     and critic: "all" of them (r, theta and the input weights wx1 and wx2), or
-    only the "recurrence" (r and theta)."""
+    only the "recurrence" (r and theta). For the GRU agent "all" freezes every
+    parameter of its GRUs; it has no "recurrence" mode."""
     flat = traverse_util.flatten_dict(params, sep="/")
 
     def label_for_path(path_str):
+        if "_gru" in path_str and freeze_rtu == "all":
+            return "frozen"
         if "_rtu" in path_str and (
             freeze_rtu == "all"
             or (
@@ -1518,6 +1522,11 @@ def experiment(rng, config: TrainConfig):
         raise ValueError(f"freeze_rtu must be one of {FREEZE_RTU}, not {config.freeze_rtu!r}")
     if config.freeze_rtu != "none" and not _agent_is_rtu(config.agent_type):
         raise ValueError(f"freeze_rtu needs an agent with an RTU, not {config.agent_type}")
+    if _agent_class is BPTTActorCriticGRU:
+        if config.freeze_rtu == "recurrence":
+            raise ValueError('a GRU has no r and theta: freeze_rtu must be "none" or "all"')
+        if config.compute_r_stats:
+            raise ValueError("experiment.r_stats_freq reads RTU parameters; unset it for the GRU agent")
     if config.aux_task not in AUX_TASKS:
         raise ValueError(f"aux_task must be one of {AUX_TASKS}, not {config.aux_task!r}")
     if config.aux_task != "none":
