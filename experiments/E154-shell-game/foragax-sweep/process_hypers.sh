@@ -1,5 +1,5 @@
 #!/bin/bash
-#SBATCH --account=rrg-whitem
+#SBATCH --account=def-amw8
 #SBATCH --job-name=E154-shell-game_foragax-sweep_process_hypers
 #SBATCH --mem-per-cpu=32G
 #SBATCH --ntasks=1
@@ -27,5 +27,5 @@ export JAX_PLATFORMS=cpu
 # 4M eval config under experiments/E154-shell-game/foragax/.
 # Run only after every sweep job has finished. Submit from the repo root:
 #   sbatch experiments/E154-shell-game/foragax-sweep/process_hypers.sh
-# (the account above is fir's; pass --account to sbatch to use another.)
+# (pass --account to sbatch to use another account.)
 $SLURM_TMPDIR/.venv/bin/python experiments/E154-shell-game/foragax-sweep/hypers.py
