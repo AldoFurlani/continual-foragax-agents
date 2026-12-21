@@ -14,11 +14,14 @@
 #
 # save_every 1M checkpoints the full agent state, so if a job times out,
 # re-run this once no job is running and each unfinished run resumes.
+# For fir: clusters/fir-gpu-mps.json gives each job a 10GB slice of an H100 and
+# 3 cores, so about 3 runs per job. On vulcan:
+#   CLUSTER=clusters/vulcan-gpu-mps-c8-16G.json bash <this script>
 EVAL=experiments/E150-fpp/foragax/ForagaxSquareWaveTwoBiome-v11/9
 
 AGENTS="FPP_DRQN_T16 FPP_DRQN_T8"
 [ -n "$BASELINE" ] && AGENTS="DRQN $AGENTS"
 
 for alg in $AGENTS; do
-    python scripts/slurm.py --cluster clusters/vulcan-gpu-mps-c8-16G.json --time ${TIME:-36:00:00} --runs ${RUNS:-30} --force --entry src/continuing_main.py -e $EVAL/${alg}.json
+    python scripts/slurm.py --cluster ${CLUSTER:-clusters/fir-gpu-mps.json} --time ${TIME:-36:00:00} --runs ${RUNS:-30} --force --entry src/continuing_main.py -e $EVAL/${alg}.json
 done

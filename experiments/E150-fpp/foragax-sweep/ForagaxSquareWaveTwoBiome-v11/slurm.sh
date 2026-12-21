@@ -25,11 +25,13 @@
 #
 # Grid: 9 configurations x 10 seeds x 2 agents = 180 runs.
 #
-# Packing as the Big-v5 sweep: one process per run under MPS, 16 per GPU. FPP
-# is not yet timed on this environment; 12h is a guess from Big-v5's ~2h per
-# 1M-step DRQN run.
+# One process per run under MPS. FPP is not yet timed on this environment; 12h
+# is a guess from Big-v5's ~2h per 1M-step DRQN run on vulcan.
+# For fir: clusters/fir-gpu-mps.json gives each job a 10GB slice of an H100 and
+# 3 cores, so about 3 runs per job. On vulcan:
+#   CLUSTER=clusters/vulcan-gpu-mps.json bash <this script>
 SWEEP=experiments/E150-fpp/foragax-sweep/ForagaxSquareWaveTwoBiome-v11/9
 
 for alg in FPP_DRQN_T16 FPP_DRQN_T8; do
-    python scripts/slurm.py --cluster clusters/vulcan-gpu-mps.json --time ${TIME:-12:00:00} --runs 10 --force --entry src/continuing_main.py -e $SWEEP/${alg}.json
+    python scripts/slurm.py --cluster ${CLUSTER:-clusters/fir-gpu-mps.json} --time ${TIME:-12:00:00} --runs 10 --force --entry src/continuing_main.py -e $SWEEP/${alg}.json
 done

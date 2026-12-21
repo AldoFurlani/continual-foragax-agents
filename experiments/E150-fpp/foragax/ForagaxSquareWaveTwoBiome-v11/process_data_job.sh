@@ -1,11 +1,13 @@
 #!/bin/bash
-#SBATCH --account=aip-amw8
+#SBATCH --account=def-amw8
 #SBATCH --job-name=E150-fpp_foragax_ForagaxSquareWaveTwoBiome-v11_process_data
 #SBATCH --mem-per-cpu=16G
-#SBATCH --ntasks=16
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=16
 #SBATCH --output=/scratch/%u/logs/slurm-%j.out
-#SBATCH --time=01:00:00
+#SBATCH --time=02:00:00
 
+# For fir. Submit from the repo root once the runs have finished.
 set -e
 
 module load arrow/19
