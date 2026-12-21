@@ -357,10 +357,14 @@ class TestPreNormStackedTopology:
         )
 
 
-def test_detach_carry_blocks_only_temporal_encoder_credit():
-    net = _build(BPTTActorCriticConv, "linear_rtu", conv="PConv2DConv2D", use_layernorm=True)
+@pytest.mark.parametrize(
+    "cls,kwargs",
+    [(BPTTActorCriticConv, {"conv": "PConv2DConv2D"}), (BPTTActorCriticMLP, {})],
+)
+def test_detach_carry_blocks_only_temporal_encoder_credit(cls, kwargs):
+    net = _build(cls, "linear_rtu", use_layernorm=True, **kwargs)
     detached = net.clone(detach_carry=True)
-    carry = _memory(BPTTActorCriticConv, 3)
+    carry = _memory(cls, 3)
     obs = _obs(2, 3, jax.random.PRNGKey(12))
     params = net.init(jax.random.PRNGKey(13), carry, obs)
 

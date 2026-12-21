@@ -11,6 +11,7 @@
 # (seq_batch, d_hidden).  Sown intermediates are emitted with time folded into
 # the batch axis, i.e. (seq_len*seq_batch, features), matching the
 # "rows are samples" convention the RealTime* probes use.
+from typing import Any
 import distrax
 import flax.linen as nn
 import jax.numpy as jnp
@@ -35,6 +36,9 @@ class BPTTActorCriticMLP(nn.Module):
     # output, sown as actor_aux_out / critic_aux_out for the auxiliary loss in
     # rtu_ppo.py. It does not feed the policy or the value.
     aux_dim: int = 0
+    # No gradient from a later step reaches the encoder through the carried
+    # state (E151's control; linear RTU only).
+    detach_carry: bool = False
 
     def _sow_act(self, x, name, activation):
         """Apply the layer activation and sow the plasticity probe at the site
@@ -144,17 +148,22 @@ class BPTTActorCriticMLP(nn.Module):
         # Recurrence: restore the time axis, unroll, then fold it away again.
         # The carry entering the scan is a plain array, so the gradient path
         # through it terminates here -- this boundary is the T in T-BPTT.
+        if self.detach_carry and self.rtu_type != "linear_rtu":
+            raise ValueError("detach_carry requires linear_rtu")
+        scan_options: dict[str, Any] = {"detach_carry": True} if self.detach_carry else {}
         actor_hidden, actor_embedding = seq_model(
             self.d_hidden,
             params_type="exp_exp",
             activation=rtu_activation,
             name="actor_rtu",
+            **scan_options,
         )(actor_hidden, unfold(actor_embedding))
         critic_hidden, critic_embedding = seq_model(
             self.d_hidden,
             params_type="exp_exp",
             activation=rtu_activation,
             name="critic_rtu",
+            **scan_options,
         )(critic_hidden, unfold(critic_embedding))
         actor_embedding = fold(actor_embedding)
         critic_embedding = fold(critic_embedding)

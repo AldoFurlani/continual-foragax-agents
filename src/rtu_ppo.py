@@ -1489,12 +1489,17 @@ def experiment(rng, config: TrainConfig):
 
     kwargs = {}
     if config.detach_carry:
-        if _agent_class is not BPTTActorCriticConv:
-            raise ValueError("detach_carry requires BPTTActorCriticConv")
+        if _agent_class not in (BPTTActorCriticConv, BPTTActorCriticMLP):
+            raise ValueError("detach_carry requires BPTTActorCriticConv or BPTTActorCriticMLP")
         kwargs["detach_carry"] = True
     if config.rtrl_group_size != 1:
-        if _agent_class is not RealTimeActorCriticConv or config.rtrl_group_size < 1:
-            raise ValueError("rtrl_group_size requires RealTimeActorCriticConv and a positive size")
+        if (
+            _agent_class not in (RealTimeActorCriticConv, RealTimeActorCriticMLP)
+            or config.rtrl_group_size < 1
+        ):
+            raise ValueError(
+                "rtrl_group_size requires RealTimeActorCriticConv or RealTimeActorCriticMLP and a positive size"
+            )
         if config.rollout_steps % (config.num_mini_batch * config.rtrl_group_size):
             raise ValueError("rtrl_group_size must divide the minibatch size")
     if config.sparsity is not None:
