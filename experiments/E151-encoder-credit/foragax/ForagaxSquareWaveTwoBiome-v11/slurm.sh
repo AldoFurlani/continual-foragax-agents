@@ -6,36 +6,43 @@
 # 1e-3, critic lr_scale 0.1 (as recorded in its parquet; the JSON in E142 says
 # otherwise). Its frozen twins and every RTRL run on this environment ran at
 # RTU-PPO's hypers instead (0.1, 3e-4, 10), so none of them is matched to it.
-# All four agents here use T=16's hypers, with its 2048-step rollout and 32
+# All five agents here use T=16's hypers, with its 2048-step rollout and 32
 # minibatches:
 #   matched          BPTTActorCriticMLP_T16-frozen-matched: frozen RTU, T=16
 #   detached         BPTTActorCriticMLP_T16-frozen-detached: the same, and no
 #                    gradient from a later step reaches the encoder through
 #                    the carried state. Compare with "matched".
+#   t1               BPTTActorCriticMLP_T1-frozen-matched: frozen RTU, T=1.
+#                    With the RTU frozen RTRL has no traces to use, so this is
+#                    frozen RTRL except that it shuffles single steps where
+#                    "grouped-frozen" shuffles 16-step windows.
 #   grouped          RealTimeActorCriticMLP-grouped: RTRL, its minibatches made
 #                    of the same 16-step windows as T=16 (rtrl_group_size 16).
 #                    Compare with E142's learned T=16.
 #   grouped-frozen   RealTimeActorCriticMLP-grouped-frozen: the same with the
 #                    RTUs frozen. Compare with "grouped".
 #
-# From the repo root on fir (on vulcan: CLUSTER=clusters/vulcan-gpu-vmap-32G.json).
-# Optional: RUNS=10 bash .../slurm.sh matched detached
-# Packing and time as E148's: 20 T-BPTT runs or 6 RTRL runs per GPU, which has
-# not been timed for RTRL at these hypers.
+# From the repo root on fir. Optional: RUNS=10 bash .../slurm.sh matched detached
+# All CPU jobs. The T-BPTT controls pack 4 runs per core as in E154 (whose
+# T-BPTT RTU agent took 5 to 8 hours for 10M steps' worth). The RTRL ones get a
+# core each: on one laptop thread an RTRL update of a single run took 1.5 s,
+# about 2 hours for 10M steps, so about 6 on fir, whose cores have been 3x
+# slower. Not yet timed on fir.
 set -eu
 dir=experiments/E151-encoder-credit/foragax/ForagaxSquareWaveTwoBiome-v11/9
 if [ "$#" -eq 0 ]; then
-    set -- matched detached grouped grouped-frozen
+    set -- matched detached t1 grouped grouped-frozen
 fi
 for control in "$@"; do
     case "$control" in
-        matched) agent=BPTTActorCriticMLP_T16-frozen-matched; tasks=20; time=06:00:00 ;;
-        detached) agent=BPTTActorCriticMLP_T16-frozen-detached; tasks=20; time=06:00:00 ;;
-        grouped) agent=RealTimeActorCriticMLP-grouped; tasks=6; time=12:00:00 ;;
-        grouped-frozen) agent=RealTimeActorCriticMLP-grouped-frozen; tasks=6; time=12:00:00 ;;
+        matched) agent=BPTTActorCriticMLP_T16-frozen-matched; tasks=4 ;;
+        detached) agent=BPTTActorCriticMLP_T16-frozen-detached; tasks=4 ;;
+        t1) agent=BPTTActorCriticMLP_T1-frozen-matched; tasks=4 ;;
+        grouped) agent=RealTimeActorCriticMLP-grouped; tasks=1 ;;
+        grouped-frozen) agent=RealTimeActorCriticMLP-grouped-frozen; tasks=1 ;;
         *) echo "Unknown control: $control" >&2; exit 1 ;;
     esac
-    python scripts/slurm.py --cluster "${CLUSTER:-clusters/fir-gpu-vmap-32G.json}" \
-        --tasks "$tasks" --time "${TIME:-$time}" --runs "${RUNS:-30}" --force \
+    python scripts/slurm.py --cluster "${CLUSTER:-clusters/fir-cpu.json}" --tasks "$tasks" \
+        --time "${TIME:-16:00:00}" --runs "${RUNS:-30}" --force \
         --entry src/rtu_ppo.py -e "$dir/$agent.json"
 done

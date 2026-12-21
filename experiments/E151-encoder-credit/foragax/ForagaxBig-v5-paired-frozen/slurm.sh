@@ -9,9 +9,11 @@
 # data.parquet files of the same name.
 #
 # From the repo root on fir. Optional: RUNS=10 bash .../slurm.sh
-# Packing as the paired control (8 runs per GPU, 12h), not timed on fir.
+# A CPU job, one core per run. On one laptop thread 40 updates took 9 s, about
+# 5 hours for 10M steps, so about 15 on fir, whose cores have been 3x slower:
+# hence the 36h cap. Not yet timed on fir, and a run that times out starts over.
 set -eu
-python scripts/slurm.py --cluster "${CLUSTER:-clusters/fir-gpu-vmap-32G.json}" \
-    --tasks 8 --time "${TIME:-12:00:00}" --runs "${RUNS:-30}" --force \
+python scripts/slurm.py --cluster "${CLUSTER:-clusters/fir-cpu.json}" \
+    --tasks 1 --time "${TIME:-36:00:00}" --runs "${RUNS:-30}" --force \
     --entry src/rtu_ppo.py \
     -e experiments/E151-encoder-credit/foragax/ForagaxBig-v5-paired-frozen/9/RealTimeActorCriticConv-paired-frozen.json
