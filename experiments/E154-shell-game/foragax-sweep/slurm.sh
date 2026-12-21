@@ -1,16 +1,18 @@
 #!/bin/bash
 # 400k-step sweep for E154, the Shell Game (src/environments/ShellGame.py), on
 # fir's CPU nodes: 27 settings (entropy_coef x actor alpha x critic lr_scale)
-# x 10 seeds = 270 runs per agent and condition. The sweep is 10% of the 4M
-# eval, as in E147. Run from the repo root, on fir:
+# x 10 seeds = 270 runs per agent and condition, on the two one-cue conditions
+# (swap-k1, absolute-k1). The eval's growing cycles start as exactly this task,
+# and its 4M steps are 10 times the sweep, as in E147. Run from the repo root,
+# on fir:
 #   bash experiments/E154-shell-game/foragax-sweep/slurm.sh
 # then, once every job has finished:
-#   sbatch experiments/E154-shell-game/foragax-sweep/process_hypers.sh
+#   python experiments/E154-shell-game/foragax-sweep/select_hypers.py
 #
 # Conditions and agents are described in ../make_configs.py, which this runs
-# first. A subset: CONDITIONS="swap-k4 absolute-k4" AGENTS="BPTTActorCriticGRU_T16"
+# first. A subset: CONDITIONS="swap-k1" AGENTS="BPTTActorCriticGRU_T16"
 # A preview that submits nothing: bash .../slurm.sh --debug (prints the first
-# job's script and stops).
+# job's script and stops). Runs that already have a result are not submitted.
 #
 # Packing. 4 runs to a core (one process, the runs vmapped), 3G a core:
 # scripts/slurm.py then asks for 68 cores a config, one job each. Timed on a
@@ -26,7 +28,7 @@
 # BPTTActorCriticMLP_T64 is the same network trained by backprop, on CPU.
 set -eu
 SWEEP=experiments/E154-shell-game/foragax-sweep
-: "${CONDITIONS:=swap-k1 swap-k4 swap-k16 swap-k64 absolute-k1 absolute-k4 absolute-k16 absolute-k64 swap-k1to16 absolute-k1to16}"
+: "${CONDITIONS:=swap-k1 absolute-k1}"
 : "${AGENTS:=ActorCriticMLP ActorCriticMLP-traces-obs ActorCriticMLP-gpide BPTTActorCriticMLP_T64 BPTTActorCriticGRU_T4 BPTTActorCriticGRU_T16 BPTTActorCriticGRU_T64}"
 : "${GPU_AGENTS=}"
 : "${RUNS:=10}"

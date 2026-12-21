@@ -13,11 +13,14 @@ see src/environments/ShellGame.py) and reports, per condition and agent:
     best, guessing    the average reward of an agent that knows the prize's
                       room, and of one that collects the morels and guesses
 
-On the conditions whose cycles vary in length (-k1to16) it also reports
-first_guess_late by the number of swaps the cycle had (at 1, 2, 4, 8, 12 and
-16 in the table; every length in by_swaps.csv). An agent that applies each
-swap to the room it remembers is as good at 16 swaps as at 1; one that reads
-the answer off a summary of recent cues is not.
+On the growing conditions (-grow16), whose longest cycle doubles every fifth of
+the run (1 cue, then up to 2, 4, 8, 16), it also reports
+    by stage   first-guess accuracy over each fifth of the run (by_stage.csv)
+    by swaps   first_guess_late by the number of cues the cycle had, at 1, 2,
+               4, 8, 12 and 16 in the table; every length in by_swaps.csv
+An agent that applies each swap to the room it remembers is as good at 16
+swaps as at 1; one that reads the answer off a summary of recent cues is not.
+For these conditions "best" and "guessing" are those of the last stage.
 
 Means over seeds, with the standard error. Run from the repo root once runs
 have finished (no process_data.py needed):
@@ -25,7 +28,8 @@ have finished (no process_data.py needed):
 It writes accuracy.csv (one row per condition and agent) and seeds.csv (one row
 per run) next to the results, under results/E154-shell-game/foragax/.
 
-On the sweep, where an agent's runs are 27 settings x 10 seeds:
+On the sweep (the one-cue conditions), where an agent's runs are 27 settings x
+10 seeds:
     python experiments/E154-shell-game/foragax/accuracy.py --sweep
 reads results/E154-shell-game/foragax-sweep and reports each agent at its best
 setting, the one with the highest first_guess_late (run index % 27 is the
@@ -47,6 +51,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 FIRST_RIGHT, FIRST_WRONG = 1, 2  # as in src/environments/ShellGame.py
 FOOD_REWARD, PRIZE_REWARD, PENALTY = 0.1, 1.0, -1.0  # its defaults
+STAGES = 5  # of a grow16 run: the longest cycle doubles at each
 
 
 def best_reward(swaps):
@@ -75,7 +80,9 @@ def run_row(path, lengths):
         "reward": float(np.mean(rewards)),
     }
     by_length = {n: first_guess(outcome[late:][step[late:] == n]) for n in lengths}
-    return row, by_length
+    fifth = len(outcome) // STAGES
+    by_stage = [first_guess(outcome[i * fifth : (i + 1) * fifth]) for i in range(STAGES)]
+    return row, by_length, by_stage
 
 
 def mean_se(values):
@@ -95,21 +102,22 @@ def main():
     results = Path(args.results + "-sweep" if args.sweep else args.results)
     settings = args.settings if args.sweep else 1
 
-    seeds, summary, by_swaps = [], [], []
+    seeds, summary, by_swaps, by_stage = [], [], [], []
     for condition in sorted(p for p in results.glob("ForagaxShellGame-v1-*") if p.is_dir()):
-        match = re.search(r"-k(\d+)(?:to(\d+))?$", condition.name)
+        match = re.search(r"-(k|grow)(\d+)$", condition.name)
         if match is None:
             continue
-        low, high = int(match.group(1)), int(match.group(2) or match.group(1))
-        swaps = (low + high) / 2  # the mean cycle length
-        lengths = range(low, high + 1) if high > low else []
+        growing, high = match.group(1) == "grow", int(match.group(2))
+        swaps = (1 + high) / 2 if growing else high  # the mean cycle length (last stage)
+        lengths = range(1, high + 1) if growing else []
         for agent in sorted(p for p in condition.glob("*/*") if (p / "data").is_dir()):
-            by_setting, lengths_of = {}, {}
+            by_setting, lengths_of, stages_of = {}, {}, {}
             for path in sorted(agent.glob("data/*.npz"), key=lambda p: int(p.stem)):
-                row, by_length = run_row(path, lengths)
+                row, by_length, stages = run_row(path, lengths)
                 setting = int(path.stem) % settings
                 by_setting.setdefault(setting, []).append(row)
                 lengths_of.setdefault(setting, []).append(by_length)
+                stages_of.setdefault(setting, []).append(stages)
                 seeds.append({"condition": condition.name, "agent": agent.name, "run": path.stem, "setting": setting, **row})
             if not by_setting:
                 continue
@@ -125,6 +133,13 @@ def main():
                 line[key], line[f"{key}_se"] = mean_se([row[key] for row in rows])
             line["best"], line["guessing"] = best_reward(swaps), guessing_reward(swaps)
             summary.append(line)
+            if growing:
+                stage_line = {"condition": condition.name, "agent": agent.name, "setting": setting}
+                for i in range(STAGES):
+                    stage_line[f"stage{i + 1}"], stage_line[f"stage{i + 1}_se"] = mean_se(
+                        [run[i] for run in stages_of[setting]]
+                    )
+                by_stage.append(stage_line)
             for n in lengths:
                 mean, se = mean_se([run[n] for run in lengths_of[setting]])
                 by_swaps.append(
@@ -134,7 +149,12 @@ def main():
 
     if not summary:
         sys.exit(f"No runs under {results}")
-    for name, rows in (("seeds.csv", seeds), ("accuracy.csv", summary), ("by_swaps.csv", by_swaps)):
+    for name, rows in (
+        ("seeds.csv", seeds),
+        ("accuracy.csv", summary),
+        ("by_swaps.csv", by_swaps),
+        ("by_stage.csv", by_stage),
+    ):
         if not rows:
             continue
         with open(results / name, "w", newline="") as f:
@@ -154,6 +174,15 @@ def main():
             f"{line['first_guess_late']:>8.3f} ±{line['first_guess_late_se']:.3f}"
             f"{line['reward']:>9.4f} ±{line['reward_se']:.4f}"
         )
+    previous = None
+    for line in by_stage:
+        if line["condition"] != previous:
+            previous = line["condition"]
+            print(f"\n{previous}: first-guess accuracy by stage (longest cycle 1, 2, 4, 8, 16 cues)")
+            print(f"  {'agent':<34}" + "".join(f"{'stage ' + str(i + 1):>9}" for i in range(STAGES)))
+        cells = "".join(f"{line[f'stage{i + 1}']:>9.3f}" for i in range(STAGES))
+        print(f"  {line['agent']:<34}{cells}")
+
     shown = (1, 2, 4, 8, 12, 16)
     table = {(r["condition"], r["agent"], r["swaps"]): r["first_guess_late"] for r in by_swaps}
     for condition in sorted({r["condition"] for r in by_swaps}):
@@ -162,7 +191,7 @@ def main():
         for agent in sorted({r["agent"] for r in by_swaps if r["condition"] == condition}):
             cells = "".join(f"{table.get((condition, agent, n), np.nan):>8.3f}" for n in shown)
             print(f"  {agent:<34}{cells}")
-    print(f"\nWrote accuracy.csv, seeds.csv and by_swaps.csv under {results}")
+    print(f"\nWrote accuracy.csv, seeds.csv, by_swaps.csv and by_stage.csv under {results}")
 
 
 if __name__ == "__main__":

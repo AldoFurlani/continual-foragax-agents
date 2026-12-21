@@ -8,8 +8,10 @@
 # The metric is ewm_reward, the EWM over rewards with alpha 1e-3. The dashed
 # lines are the average reward of an agent that always knows the prize's room
 # (Best) and of one that collects the morels and guesses the room (Guessing).
-# The two lines draw together as cycles get longer, since every agent collects
-# the same morels: read accuracy.py's first-guess accuracy next to these.
+# On grow16 they are those of the last stage (cycles of 1 to 16 cues); the
+# earlier stages have higher ones, so every agent's reward falls in steps as
+# the cycles lengthen, whether or not it follows the prize. Read accuracy.py's
+# first-guess accuracy next to these.
 #
 # Only agents with runs in the data are drawn, so this works on a part of the
 # eval. Assumes process_data_job.sh has produced
@@ -28,11 +30,12 @@ AGENTS="ActorCriticMLP ActorCriticMLP-traces-obs ActorCriticMLP-gpide RealTimeAc
 FROZEN_AGENTS="RealTimeActorCriticMLP BPTTActorCriticMLP_T64 \
     BPTTActorCriticGRU_T4 BPTTActorCriticGRU_T16 BPTTActorCriticGRU_T64"
 
-lines() {  # lines <swaps, or <min>to<max>> -> the two reference lines
+lines() {  # lines <k<n> or grow<n>> -> the two reference lines
     $PY -c "
 import sys
-ends = [int(n) for n in sys.argv[1].split('to')]
-k = sum(ends) / len(ends)  # the mean cycle length
+name = sys.argv[1]
+# the mean cycle length: n, or that of cycles of 1 to n cues
+k = (1 + int(name[4:])) / 2 if name.startswith('grow') else int(name[1:])
 print(f'{(0.1 * k + 1) / (k + 1):.4f}:Best {(0.1 * k - 0.5) / (k + 2.5):.4f}:Guessing')" "$1"
 }
 
@@ -59,14 +62,14 @@ curve() {  # curve <condition directory> <plot name> <reference lines> <series..
     mv $EVAL/$dir/plots/${dir}_$plot.pdf $OUT/${dir#ForagaxShellGame-v1-}/$plot.pdf
 }
 
-for name in swap-k1 swap-k4 swap-k16 swap-k64 absolute-k1 absolute-k4 absolute-k16 absolute-k64 swap-k1to16 absolute-k1to16; do
+for name in swap-grow16 absolute-grow16 swap-k1 absolute-k1; do
     dir=ForagaxShellGame-v1-$name
     data=results/E154-shell-game/foragax/$dir/data.parquet
     if [ ! -f $data ]; then
         echo "SKIPPED, no data.parquet: $dir"
         continue
     fi
-    refs=$(lines "${name##*-k}")
+    refs=$(lines "${name##*-}")
     mkdir -p $OUT/$name
 
     series=$(present $data $AGENTS)

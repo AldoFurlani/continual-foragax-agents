@@ -23,6 +23,12 @@ the agent which cue step is the last. Short cycles are where following the
 prize is learned (after one swap the prize is where it was half the time, so
 even a partial memory pays); long ones are where it is tested.
 
+``grow_every`` (with ``swaps_min``) makes the cycles grow over the run: the
+longest cycle allowed starts at ``swaps_min`` and doubles every ``grow_every``
+steps, up to ``swaps``. With swaps_min 1, swaps 16 and grow_every 800,000 a
+4M-step run has cycles of 1 cue, then 1 to 2, 1 to 4, 1 to 8 and 1 to 16, for
+800k steps each, and its first 800k steps are the task with swaps = 1.
+
 ``cue`` sets what the oyster says:
 
 - ``"swap"``: two neighbouring rooms have exchanged their contents. The oyster
@@ -154,6 +160,7 @@ class ShellGameForagaxEnv(ForagaxEnv):
         cue: str = "swap",
         swaps: int = 4,
         swaps_min: Union[int, None] = None,
+        grow_every: int = 0,
         food_reward: float = 0.1,
         prize_reward: float = 1.0,
         penalty: float = -1.0,
@@ -167,6 +174,7 @@ class ShellGameForagaxEnv(ForagaxEnv):
         self.swaps_min = self.swaps if swaps_min is None else int(swaps_min)
         if not 1 <= self.swaps_min <= self.swaps:
             raise ValueError("swaps_min must be between 1 and swaps")
+        self.grow_every = int(grow_every or 0)
         self.food_reward = float(food_reward)
         self.prize_reward = float(prize_reward)
         self.penalty = float(penalty)
@@ -240,9 +248,18 @@ class ShellGameForagaxEnv(ForagaxEnv):
         food = jax.random.randint(food_key, (), 0, ROOMS).astype(jnp.int32)
         return cue, food
 
-    def _draw_length(self, key: jax.Array) -> jax.Array:
-        """The number of cue steps of a new cycle."""
-        return jax.random.randint(key, (), self.swaps_min, self.swaps + 1).astype(jnp.int32)
+    def longest(self, time: jax.Array) -> jax.Array:
+        """The longest cycle allowed at step ``time``."""
+        if self.grow_every <= 0:
+            return jnp.array(self.swaps, dtype=jnp.int32)
+        doublings = jnp.minimum(time // self.grow_every, 20)
+        return jnp.minimum(self.swaps_min * 2**doublings, self.swaps).astype(jnp.int32)
+
+    def _draw_length(self, key: jax.Array, time: jax.Array) -> jax.Array:
+        """The number of cue steps of a cycle that starts at step ``time``."""
+        return jax.random.randint(
+            key, (), self.swaps_min, self.longest(time) + 1
+        ).astype(jnp.int32)
 
     def reset_env(
         self, key: jax.Array, params: EnvParams
@@ -265,7 +282,7 @@ class ShellGameForagaxEnv(ForagaxEnv):
                 generation=jnp.zeros(1, dtype=ID_DTYPE),
             ),
             prize=prize,
-            cycle_swaps=self._draw_length(length_key),
+            cycle_swaps=self._draw_length(length_key, jnp.array(0, dtype=jnp.int32)),
             phase_step=phase_step,
             food=food,
             cue=cue,
@@ -308,9 +325,8 @@ class ShellGameForagaxEnv(ForagaxEnv):
             go, jnp.where(right, 0, state.phase_step), state.phase_step + 1
         ).astype(jnp.int32)
         # Finding the prize starts a cycle, of a length drawn afresh
-        cycle_swaps = jnp.where(
-            go & right, self._draw_length(length_key), state.cycle_swaps
-        ).astype(jnp.int32)
+        drawn = self._draw_length(length_key, jnp.asarray(state.time) + 1)
+        cycle_swaps = jnp.where(go & right, drawn, state.cycle_swaps).astype(jnp.int32)
         new_cue_step = (phase_step < cycle_swaps) & (~go | right)
         cue, food = self._draw(draw_key)
         cue = jnp.where(new_cue_step, cue, state.cue)

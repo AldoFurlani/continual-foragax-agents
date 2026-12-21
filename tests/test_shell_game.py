@@ -154,6 +154,25 @@ def test_cycles_of_unequal_length(cue):
     np.testing.assert_allclose(whole.sum(), 0.1 * (len(whole) - cycles) + cycles, rtol=1e-5)
 
 
+def test_cycles_grow():
+    """With grow_every the longest cycle doubles on schedule, from swaps_min
+    up to swaps, and the first stage is the one-swap task."""
+    env = make(ENV_ID, cue="swap", swaps=16, swaps_min=1, grow_every=1000)
+    assert [int(env.longest(jnp.array(t))) for t in (0, 999, 1000, 2000, 3999, 4000, 10**7)] == [
+        1, 1, 2, 4, 8, 16, 16
+    ]
+    rewards, info, _ = play(env, tracker(env), MEMORY, steps=6000)
+    outcome, step = info["object_collected_id"], info["biome_id"]
+    go = np.flatnonzero((outcome == FIRST_RIGHT) | (outcome == LATER_RIGHT))
+    for stage, longest in enumerate([1, 2, 4, 8, 16]):
+        # cycles that started in this stage (a cycle starts the step after a find)
+        starts = go[:-1] + 1
+        lengths = step[go[1:]][(starts // 1000) == stage]
+        assert lengths.min() == 1 and lengths.max() == longest, stage
+    after = outcome[go[0] + 1 :]
+    assert not np.isin(after, [FIRST_WRONG, MISSED]).any()
+
+
 def test_render():
     env = make(ENV_ID)
     _, state = env.reset(jax.random.key(0), env.default_params)

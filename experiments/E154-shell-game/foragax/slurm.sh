@@ -1,26 +1,26 @@
 #!/bin/bash
 # 4M-step eval for E154, the Shell Game, on fir's CPU nodes: 30 new seeds
 # (seed_offset 0; the sweep used 1,000,000). Run AFTER
-# foragax-sweep/process_hypers.sh has filled the selected hypers into
-# ./<condition>/5/<agent>.json (until then those files still hold the sweep
-# lists), from the repo root, on fir:
+# foragax-sweep/select_hypers.py has selected the hypers and written the
+# configs, from the repo root, on fir:
 #   bash experiments/E154-shell-game/foragax/slurm.sh
 # then, once every job has finished:
 #   python experiments/E154-shell-game/foragax/accuracy.py
 #
 # A prize sits in one of four rooms round the agent (src/environments/
-# ShellGame.py). A cycle is `swaps` cue steps and then a go phase, in which the
-# agent has to enter the prize's room: +1 if it does, -1 for each wrong room.
-#   swap-k<n>      each cue says two neighbouring rooms have swapped, so the
-#                  agent has to apply it to the room it remembers
-#   absolute-k<n>  the control: each cue says which room the prize is in now
-#   <cue>-k1to16   each cycle has 1 to 16 cues, drawn afresh (best 0.195,
-#                  guessing 0.032)
-# n = 1, 4, 16, 64 cues a cycle. Best average reward (0.1 for each cue step's
-# morel, 1 for the prize): 0.550, 0.280, 0.153, 0.114. Collecting the morels
-# and guessing the room: -0.114, -0.015, 0.059, 0.089. accuracy.py reports the
-# share of first guesses that were right (0.25 by chance), which does not
-# shrink with n as the reward gap does.
+# ShellGame.py). A cycle is a run of cue steps and then a go phase, in which
+# the agent has to enter the prize's room: +1 if it does, -1 for each wrong
+# room.
+#   swap-grow16      each cue says two neighbouring rooms have swapped, so the
+#                    agent has to apply it to the room it remembers
+#   absolute-grow16  the control: each cue says which room the prize is in now
+# The longest cycle doubles every 800k steps: 1 cue, then up to 2, 4, 8 and 16,
+# each cycle's length drawn from 1 up to the longest. Every agent runs at the
+# hypers selected on the one-cue sweep (<cue>-k1), which is what the first
+# 800k steps of these runs are. accuracy.py reports the share of first guesses
+# that were right (0.25 by chance), by stage and by the cycle's length.
+#   swap-k1, absolute-k1   the swept conditions themselves, for 4M steps; not
+#                          run unless asked for (CONDITIONS="swap-k1 absolute-k1")
 #
 # Agents (see ../make_configs.py): PPO; PPO with input traces (traces-obs,
 # gpide); RTU-PPO's network trained by T-BPTT (T = 64); and the same network
@@ -28,10 +28,9 @@
 #
 # <agent>-frozen is an RTU or GRU agent with every parameter of its RTUs or
 # GRUs left at its initial value (freeze_rtu = "all"), at the hypers selected
-# for the plain agent, with the same seeds. make_configs.py, run below, writes
-# those configs once the plain agent's hypers are in.
+# for the plain agent, with the same seeds.
 #
-# A subset: CONDITIONS="swap-k4 absolute-k4" AGENTS="BPTTActorCriticGRU_T16" FROZEN=""
+# A subset: CONDITIONS="swap-grow16" AGENTS="BPTTActorCriticGRU_T16" FROZEN=""
 # A preview that submits nothing: bash .../slurm.sh --debug
 #
 # Packing as in the sweep: 4 runs to a core, 8 cores a config. 1954 updates
@@ -46,15 +45,15 @@
 #   GPU_AGENTS="RealTimeActorCriticMLP RealTimeActorCriticMLP-frozen" AGENTS="" FROZEN="" bash .../slurm.sh
 set -eu
 EVAL=experiments/E154-shell-game/foragax
-: "${CONDITIONS:=swap-k1 swap-k4 swap-k16 swap-k64 absolute-k1 absolute-k4 absolute-k16 absolute-k64 swap-k1to16 absolute-k1to16}"
+: "${CONDITIONS:=swap-grow16 absolute-grow16}"
 : "${AGENTS:=ActorCriticMLP ActorCriticMLP-traces-obs ActorCriticMLP-gpide BPTTActorCriticMLP_T64 BPTTActorCriticGRU_T4 BPTTActorCriticGRU_T16 BPTTActorCriticGRU_T64}"
 : "${FROZEN=BPTTActorCriticMLP_T64 BPTTActorCriticGRU_T4 BPTTActorCriticGRU_T16 BPTTActorCriticGRU_T64}"
 : "${GPU_AGENTS=}"
 : "${RUNS:=30}"
 
-# Write the frozen configs of every plain agent whose hypers have been
-# selected (make_configs.py; it overwrites no other eval config).
-python experiments/E154-shell-game/make_configs.py | grep "frozen configs"
+# Write the grow16 and frozen configs of every agent whose hypers have been
+# selected (make_configs.py; select_hypers.py has usually done this already).
+python experiments/E154-shell-game/make_configs.py
 
 # An eval config that still holds sweep lists has had no hypers selected (its
 # sweep did not run or did not finish): submitting it would run every sweep
@@ -63,7 +62,7 @@ submit() {  # submit <cpu|gpu> <config> <extra scripts/slurm.py arguments...>
     local where=$1 config=$2
     shift 2
     if [ ! -f "$config" ]; then
-        echo "NO CONFIG YET (select the plain agent's hypers first): $config"
+        echo "NO CONFIG YET (run foragax-sweep/select_hypers.py first): $config"
         return
     fi
     if ! python -c "

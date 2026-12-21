@@ -1,24 +1,29 @@
-"""Writes the E154 sweep configs and eval config templates.
+"""Writes the E154 sweep configs and eval configs.
 
 E154 asks where a memory has to be learned. In E147 to E149 a frozen RTU and
 fixed input traces did as well as a trained RTU: what those tasks ask of a
 memory (how far the agent has walked, which patch paid lately) is a decaying
 sum of its inputs. The Shell Game (src/environments/ShellGame.py) asks for an
 update that depends on what the memory already holds: a prize sits in one of
-four rooms, cues say which two rooms have swapped, and after `swaps` cues the
-agent has to enter the prize's room.
+four rooms, cues say which two rooms have swapped, and at the end of a cycle of
+cues the agent has to enter the prize's room.
 
-Conditions, one directory each (ForagaxShellGame-v1-<cue>-k<swaps>):
-    swap-k1, -k4, -k16, -k64      the test: the cue is the swap
-    absolute-k1, -k4, -k16, -k64  the control: the cue is the prize's new room,
-                                  so only the last cue has to be kept
-    swap-k1to16, absolute-k1to16  each cycle has 1 to 16 cues, drawn afresh.
-                                  Added after the first sweep: at a fixed 4
-                                  cues or more no agent left chance on "swap"
-                                  in 400k steps, the GRUs included, while all
-                                  with a memory learned one swap. Short cycles
-                                  give the signal to learn from; accuracy.py
-                                  reports the long ones separately.
+Two cues, the test and its control:
+    swap      the cue is the swap, so it has to be applied to a remembered room
+    absolute  the cue is the prize's new room, so only the last cue has to be
+              kept: the same stream of cues with nothing to follow
+
+Conditions, one directory each (ForagaxShellGame-v1-<cue>-<name>):
+    k1      every cycle has one cue. The sweep: 400k steps.
+    grow16  the eval: 4M steps in which the longest cycle doubles every 800k
+            steps, from 1 cue to 16, each cycle's length drawn from 1 up to the
+            longest. Its first 800k steps are k1, so it has no sweep of its
+            own: every agent runs it at the hypers selected on k1, the first
+            tenth of the run.
+(A first sweep, at a fixed 4, 16 and 64 cues a cycle, left every agent at
+chance on "swap", the GRUs included, though all with a memory learned one swap
+and all kept an absolute cue for 64 steps: with four swaps to follow before any
+reward, following some of them hardly pays. Hence the growing cycles.)
 
 Agents. Every config is E146's sweep config (the paper's XFinal one) or E142's
 T-BPTT one, with the environment block and the run length changed:
@@ -30,23 +35,21 @@ T-BPTT one, with the environment block and the run length changed:
     BPTTActorCriticMLP_T64       RTU-PPO's network, trained by T-BPTT
     BPTTActorCriticGRU_T<n>      the same network with a GRU in place of each
                                  RTU (src/algorithms/nn/BPTTACGRU.py), at
-                                 windows of 4, 16 and 64 steps
-A cycle is swaps + 1 steps or more, so the three GRU windows are shorter than,
-about as long as, and longer than a cycle at k4 and k16; every window covers a
-cycle at k1 and none does at k64 (64 is the longest window a 2048-step rollout
-cut into 32 minibatches allows).
+                                 windows of 4, 16 and 64 steps (64 is the
+                                 longest a 2048-step rollout cut into 32
+                                 minibatches allows)
 
 The frozen agents (<agent>-frozen: freeze_rtu = "all", every parameter of the
-RTUs or GRUs left at its initial value) have no sweep. Each is evaluated at the
-hypers selected for its plain agent on the same condition, with the same seeds,
-so the two differ only in what the optimizer may change. Their configs are
-written once foragax-sweep/process_hypers.sh has filled the plain agent's eval
-config: run this script again then (foragax/slurm.sh does).
+RTUs or GRUs left at its initial value) run at the plain agent's hypers, with
+the same seeds, so the two differ only in what the optimizer may change.
 
-Run from the repo root:
-    python experiments/E154-shell-game/make_configs.py
-The eval templates are written only if missing, so hypers already selected by
-foragax-sweep/hypers.py are not overwritten.
+Order of work, from the repo root:
+    python experiments/E154-shell-game/make_configs.py        sweep configs
+    bash experiments/E154-shell-game/foragax-sweep/slurm.sh   the k1 sweep
+    python experiments/E154-shell-game/foragax-sweep/select_hypers.py
+        fills foragax/<cue>-k1/5/<agent>.json with the selected hypers and
+        runs this script again, which then writes the grow16 and frozen configs
+    bash experiments/E154-shell-game/foragax/slurm.sh         the eval
 """
 
 import json
@@ -60,16 +63,20 @@ ENV_ID = "ForagaxShellGame-v1"
 FOV = 5
 SWEEP_STEPS = 400_000  # 10% of the eval
 EVAL_STEPS = 4_000_000
+GROW_EVERY = 800_000  # 5 stages in the eval: cycles of up to 1, 2, 4, 8, 16 cues
 
 CUES = ["swap", "absolute"]
-SWAPS = [1, 4, 16, 64]
-CONDITIONS = {
-    f"{cue}-k{swaps}": {"cue": cue, "swaps": swaps} for cue in CUES for swaps in SWAPS
+# Swept, and the source of every other condition's hypers
+SWEEP_CONDITIONS = {f"{cue}-k1": {"cue": cue, "swaps": 1} for cue in CUES}
+# condition -> (environment, the swept condition whose hypers it takes)
+GROW_CONDITIONS = {
+    f"{cue}-grow16": (
+        {"cue": cue, "swaps": 16, "swaps_min": 1, "grow_every": GROW_EVERY},
+        f"{cue}-k1",
+    )
+    for cue in CUES
 }
-# Cycles of 1 to 16 cues
-CONDITIONS.update(
-    {f"{cue}-k1to16": {"cue": cue, "swaps": 16, "swaps_min": 1} for cue in CUES}
-)
+CONDITIONS = {**SWEEP_CONDITIONS, **{name: env for name, (env, _) in GROW_CONDITIONS.items()}}
 
 # T-BPTT windows; each must divide rollout_steps (2048), and num_mini_batch
 # (32) must divide the number of windows in a rollout.
@@ -110,6 +117,10 @@ def environment(condition):
     }
 
 
+def eval_dir(condition):
+    return ROOT / "foragax" / f"{ENV_ID}-{condition}" / str(FOV)
+
+
 def agent_configs():
     """(agent name, sweep config) for every swept agent."""
     for agent in ["ActorCriticMLP", "RealTimeActorCriticMLP"]:
@@ -132,6 +143,9 @@ def agent_configs():
         yield config["agent"], config
 
 
+AGENTS = [agent for agent, _ in agent_configs()]
+
+
 def swept(value):
     """True if a config value still holds a sweep list."""
     if isinstance(value, dict):
@@ -139,21 +153,12 @@ def swept(value):
     return isinstance(value, list)
 
 
-def frozen_configs(condition):
-    """(agent name, eval config) of every frozen agent whose plain agent has
-    selected hypers on this condition, and the names of the rest."""
-    ready, waiting = [], []
-    directory = ROOT / "foragax" / f"{ENV_ID}-{condition}" / str(FOV)
-    for base in FROZEN_AGENTS:
-        agent = f"{base}-frozen"
-        config = json.loads((directory / f"{base}.json").read_text())
-        if swept(config["metaParameters"]):
-            waiting.append(agent)
-            continue
-        config["agent"] = agent
-        config["metaParameters"]["freeze_rtu"] = "all"
-        ready.append((agent, config))
-    return ready, waiting
+def selected(path):
+    """The config at ``path`` if it exists and its hypers have been selected."""
+    if not path.exists():
+        return None
+    config = json.loads(path.read_text())
+    return None if swept(config["metaParameters"]) else config
 
 
 def write(path, config, overwrite=True):
@@ -164,7 +169,7 @@ def write(path, config, overwrite=True):
 
 
 def main():
-    for condition in CONDITIONS:
+    for condition in SWEEP_CONDITIONS:
         directory = f"{ENV_ID}-{condition}"
         for agent, config in agent_configs():
             config["metaParameters"]["environment"] = environment(condition)
@@ -173,23 +178,40 @@ def main():
             config["metaParameters"]["experiment"]["seed_offset"] = 1_000_000
             write(ROOT / "foragax-sweep" / directory / str(FOV) / f"{agent}.json", config)
 
-            # hypers.py fills the swept values into this file
+            # select_hypers.py fills the swept values into this file
             config["total_steps"] = EVAL_STEPS
             config["metaParameters"]["experiment"]["seed_offset"] = 0
-            write(
-                ROOT / "foragax" / directory / str(FOV) / f"{agent}.json",
-                config,
-                overwrite=False,
-            )
-    print(" ".join(f"{ENV_ID}-{condition}" for condition in CONDITIONS))
+            write(eval_dir(condition) / f"{agent}.json", config, overwrite=False)
 
-    # No sweep: the eval config only, rewritten every time so that it follows
-    # the plain agent's selected hypers.
+    # The growing conditions: the swept condition's eval config, on another
+    # environment. Rewritten every time, so that it follows the selection.
+    for condition, (_, source) in GROW_CONDITIONS.items():
+        ready, waiting = 0, []
+        for agent in AGENTS:
+            config = selected(eval_dir(source) / f"{agent}.json")
+            if config is None:
+                waiting.append(agent)
+                continue
+            config["metaParameters"]["environment"] = environment(condition)
+            write(eval_dir(condition) / f"{agent}.json", config)
+            ready += 1
+        print(f"{condition}: {ready} configs written at the hypers of {source}", end="")
+        print(f", waiting for its hypers: {' '.join(waiting)}" if waiting else "")
+
+    # The frozen agents, on every condition: the plain agent's eval config plus
+    # freeze_rtu.
     for condition in CONDITIONS:
-        ready, waiting = frozen_configs(condition)
-        for agent, config in ready:
-            write(ROOT / "foragax" / f"{ENV_ID}-{condition}" / str(FOV) / f"{agent}.json", config)
-        print(f"{condition}: {len(ready)} frozen configs written", end="")
+        ready, waiting = 0, []
+        for base in FROZEN_AGENTS:
+            config = selected(eval_dir(condition) / f"{base}.json")
+            if config is None:
+                waiting.append(f"{base}-frozen")
+                continue
+            config["agent"] = f"{base}-frozen"
+            config["metaParameters"]["freeze_rtu"] = "all"
+            write(eval_dir(condition) / f"{base}-frozen.json", config)
+            ready += 1
+        print(f"{condition}: {ready} frozen configs written", end="")
         print(f", waiting for the plain agent's hypers: {' '.join(waiting)}" if waiting else "")
 
 
