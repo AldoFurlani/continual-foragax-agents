@@ -28,14 +28,14 @@ have finished (no process_data.py needed):
 It writes accuracy.csv (one row per condition and agent) and seeds.csv (one row
 per run) next to the results, under results/E154-shell-game/foragax/.
 
-On the sweep (the one-cue conditions), where an agent's runs are 27 settings x
-10 seeds:
+On the sweep, where an agent's runs are 27 settings x 10 seeds:
     python experiments/E154-shell-game/foragax/accuracy.py --sweep
 reads results/E154-shell-game/foragax-sweep and reports each agent at its best
 setting, the one with the highest first_guess_late (run index % 27 is the
-setting, as PyExpUtils numbers them). The best of 27 is picked on the same runs
-it is reported on, so it flatters every agent a little; "setting" is the
-permutation index of that setting.
+setting, as PyExpUtils numbers them), and "learned", the number of its
+settings whose first_guess_late is above 0.5. The best of 27 is picked on the
+same runs it is reported on, so it flatters every agent a little: the eval's
+30 new seeds are the figure to quote. "setting" is the permutation index.
 """
 
 import argparse
@@ -132,6 +132,8 @@ def main():
             for key in ("first_guess", "first_guess_late", "reward"):
                 line[key], line[f"{key}_se"] = mean_se([row[key] for row in rows])
             line["best"], line["guessing"] = best_reward(swaps), guessing_reward(swaps)
+            line["learned"] = sum(late(s) > 0.5 for s in by_setting)
+            line["settings"] = len(by_setting)
             summary.append(line)
             if growing:
                 stage_line = {"condition": condition.name, "agent": agent.name, "setting": setting}
@@ -167,12 +169,13 @@ def main():
         if line["condition"] != previous:
             previous = line["condition"]
             print(f"\n{previous}  (best {line['best']:.3f}, guessing {line['guessing']:.3f})")
-            print(f"  {'agent':<34}{'seeds':>6}{'first guess':>14}{'late':>14}{'reward':>16}")
+            print(f"  {'agent':<34}{'seeds':>6}{'first guess':>14}{'late':>14}{'reward':>16}" + ("   learned" if settings > 1 else ""))
         print(
             f"  {line['agent']:<34}{line['seeds']:>6}"
             f"{line['first_guess']:>8.3f} ±{line['first_guess_se']:.3f}"
             f"{line['first_guess_late']:>8.3f} ±{line['first_guess_late_se']:.3f}"
             f"{line['reward']:>9.4f} ±{line['reward_se']:.4f}"
+            + (f"{line['learned']:>7}/{line['settings']}" if settings > 1 else "")
         )
     previous = None
     for line in by_stage:

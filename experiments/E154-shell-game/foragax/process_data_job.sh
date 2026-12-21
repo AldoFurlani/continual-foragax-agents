@@ -28,7 +28,7 @@ export XLA_FLAGS="--xla_cpu_multi_thread_eigen=false intra_op_parallelism_thread
 export XLA_PYTHON_CLIENT_MEM_FRACTION=0.95
 export JAX_PLATFORMS=cpu
 
-for name in swap-grow16 absolute-grow16 swap-k1 absolute-k1; do
+for name in swap-grow16 absolute-grow16; do
     # conditions that were not run have no results directory
     [ -d results/E154-shell-game/foragax/ForagaxShellGame-v1-$name ] || continue
     $SLURM_TMPDIR/.venv/bin/python src/process_data.py experiments/E154-shell-game/foragax/ForagaxShellGame-v1-$name

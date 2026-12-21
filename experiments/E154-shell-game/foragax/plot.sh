@@ -4,12 +4,12 @@
 #   reward         every agent that learns its memory, and PPO
 #   reward_frozen  each RTU or GRU agent next to its frozen twin (every
 #                  parameter of its RTUs or GRUs left at its initial value),
-#                  both at the plain agent's hypers
+#                  each at its own selected setting
 # The metric is ewm_reward, the EWM over rewards with alpha 1e-3. The dashed
 # lines are the average reward of an agent that always knows the prize's room
 # (Best) and of one that collects the morels and guesses the room (Guessing).
-# On grow16 they are those of the last stage (cycles of 1 to 16 cues); the
-# earlier stages have higher ones, so every agent's reward falls in steps as
+# They are those of the last stage (cycles of 1 to 16 cues); the earlier
+# stages have higher ones, so every agent's reward falls in steps as
 # the cycles lengthen, whether or not it follows the prize. Read accuracy.py's
 # first-guess accuracy next to these.
 #
@@ -62,7 +62,7 @@ curve() {  # curve <condition directory> <plot name> <reference lines> <series..
     mv $EVAL/$dir/plots/${dir}_$plot.pdf $OUT/${dir#ForagaxShellGame-v1-}/$plot.pdf
 }
 
-for name in swap-grow16 absolute-grow16 swap-k1 absolute-k1; do
+for name in swap-grow16 absolute-grow16; do
     dir=ForagaxShellGame-v1-$name
     data=results/E154-shell-game/foragax/$dir/data.parquet
     if [ ! -f $data ]; then
