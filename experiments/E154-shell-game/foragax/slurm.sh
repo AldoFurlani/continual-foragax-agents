@@ -38,6 +38,9 @@ EVAL=experiments/E154-shell-game/foragax
 : "${CONDITIONS:=swap-grow16 absolute-grow16}"
 : "${AGENTS:=ActorCriticMLP ActorCriticMLP-traces-obs ActorCriticMLP-gpide BPTTActorCriticMLP_T64 BPTTActorCriticMLP_T64-frozen BPTTActorCriticGRU_T4 BPTTActorCriticGRU_T4-frozen BPTTActorCriticGRU_T16 BPTTActorCriticGRU_T16-frozen BPTTActorCriticGRU_T64 BPTTActorCriticGRU_T64-frozen}"
 : "${GPU_AGENTS=}"
+# RTRL agents on CPU, a core and 8 GB each (see foragax-sweep/slurm.sh):
+#   RTRL_AGENTS="RealTimeActorCriticMLP RealTimeActorCriticMLP-frozen" AGENTS="" bash .../slurm.sh
+: "${RTRL_AGENTS=}"
 : "${RUNS:=30}"
 
 for name in $CONDITIONS; do
@@ -49,6 +52,11 @@ for name in $CONDITIONS; do
             continue
         fi
         python scripts/slurm.py --cluster clusters/fir-cpu.json --tasks 4 --time "${TIME:-12:00:00}" --runs "$RUNS" --force --entry src/rtu_ppo.py -e "$config" "$@"
+    done
+    for agent in $RTRL_AGENTS; do
+        config=$EVAL/$cond/5/$agent.json
+        [ -f "$config" ] || { echo "NO CONFIG YET: $config"; continue; }
+        python scripts/slurm.py --cluster clusters/fir-cpu-8G.json --tasks 1 --time "${TIME_RTRL:-8:00:00}" --runs "$RUNS" --force --entry src/rtu_ppo.py -e "$config" "$@"
     done
     for agent in $GPU_AGENTS; do
         config=$EVAL/$cond/5/$agent.json

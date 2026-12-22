@@ -34,9 +34,11 @@ T-BPTT one, with the environment block and the run length changed:
     ActorCriticMLP               PPO, no memory
     ActorCriticMLP-traces-obs    PPO given decaying averages of its inputs
     ActorCriticMLP-gpide         the same through the GPIDE encoder
-    RealTimeActorCriticMLP       RTU-PPO, trained by RTRL (configs written, but
-                                 too slow for a CPU: see foragax-sweep/slurm.sh)
-    BPTTActorCriticMLP_T64       RTU-PPO's network, trained by T-BPTT
+    RealTimeActorCriticMLP       RTU-PPO, trained by RTRL (not in the default
+                                 sweep: see foragax-sweep/slurm.sh)
+    BPTTActorCriticMLP_T<n>      RTU-PPO's network, trained by T-BPTT, at the same
+                                 windows as the GRU (4 and 16 added after the
+                                 first sweep, in which only 64 was run)
     BPTTActorCriticGRU_T<n>      the same network with a GRU in place of each
                                  RTU (src/algorithms/nn/BPTTACGRU.py), at
                                  windows of 4, 16 and 64 steps (64 is the
@@ -75,7 +77,7 @@ CONDITIONS = {
 
 # T-BPTT windows; each must divide rollout_steps (2048), and num_mini_batch
 # (32) must divide the number of windows in a rollout.
-RTU_WINDOWS = [64]
+RTU_WINDOWS = [4, 16, 64]
 GRU_WINDOWS = [4, 16, 64]
 # One state vector per GRU. An RTU of d_hidden 512 keeps 1024 numbers, so the
 # GRU is given the smaller memory of the two.
