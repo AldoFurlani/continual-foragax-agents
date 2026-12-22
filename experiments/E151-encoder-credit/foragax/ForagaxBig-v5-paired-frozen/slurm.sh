@@ -11,9 +11,11 @@
 # From the repo root on fir. Optional: RUNS=10 bash .../slurm.sh
 # A CPU job, one core per run. On one laptop thread 40 updates took 9 s, about
 # 5 hours for 10M steps, so about 15 on fir, whose cores have been 3x slower:
-# hence the 36h cap. Not yet timed on fir, and a run that times out starts over.
+# hence the 36h cap; a run that times out starts over. 8 GB a core: at fir-cpu's
+# 3 GB the job was killed for memory 14.6 hours in. A run starts under 2 GB, so
+# its memory grows as it goes (the logged steps are held until the run is saved).
 set -eu
-python scripts/slurm.py --cluster "${CLUSTER:-clusters/fir-cpu.json}" \
+python scripts/slurm.py --cluster "${CLUSTER:-clusters/fir-cpu-8G.json}" \
     --tasks 1 --time "${TIME:-36:00:00}" --runs "${RUNS:-30}" --force \
     --entry src/rtu_ppo.py \
     -e experiments/E151-encoder-credit/foragax/ForagaxBig-v5-paired-frozen/9/RealTimeActorCriticConv-paired-frozen.json
