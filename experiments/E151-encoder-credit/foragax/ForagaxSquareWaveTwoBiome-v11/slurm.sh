@@ -27,7 +27,9 @@
 # T-BPTT RTU agent took 5 to 8 hours for 10M steps' worth). The RTRL ones get a
 # core each: on one laptop thread an RTRL update of a single run took 1.5 s,
 # about 2 hours for 10M steps, so about 6 on fir, whose cores have been 3x
-# slower. Not yet timed on fir.
+# slower. An RTRL run peaks at about 5 GB (it keeps every step's traces for the
+# 2048-step rollout), so those two go to clusters/fir-cpu-8G.json: at fir-cpu's
+# 3 GB a core both were killed for memory.
 set -eu
 dir=experiments/E151-encoder-credit/foragax/ForagaxSquareWaveTwoBiome-v11/9
 if [ "$#" -eq 0 ]; then
@@ -35,14 +37,14 @@ if [ "$#" -eq 0 ]; then
 fi
 for control in "$@"; do
     case "$control" in
-        matched) agent=BPTTActorCriticMLP_T16-frozen-matched; tasks=4 ;;
-        detached) agent=BPTTActorCriticMLP_T16-frozen-detached; tasks=4 ;;
-        t1) agent=BPTTActorCriticMLP_T1-frozen-matched; tasks=4 ;;
-        grouped) agent=RealTimeActorCriticMLP-grouped; tasks=1 ;;
-        grouped-frozen) agent=RealTimeActorCriticMLP-grouped-frozen; tasks=1 ;;
+        matched) agent=BPTTActorCriticMLP_T16-frozen-matched; tasks=4; cluster=clusters/fir-cpu.json ;;
+        detached) agent=BPTTActorCriticMLP_T16-frozen-detached; tasks=4; cluster=clusters/fir-cpu.json ;;
+        t1) agent=BPTTActorCriticMLP_T1-frozen-matched; tasks=4; cluster=clusters/fir-cpu.json ;;
+        grouped) agent=RealTimeActorCriticMLP-grouped; tasks=1; cluster=clusters/fir-cpu-8G.json ;;
+        grouped-frozen) agent=RealTimeActorCriticMLP-grouped-frozen; tasks=1; cluster=clusters/fir-cpu-8G.json ;;
         *) echo "Unknown control: $control" >&2; exit 1 ;;
     esac
-    python scripts/slurm.py --cluster "${CLUSTER:-clusters/fir-cpu.json}" --tasks "$tasks" \
+    python scripts/slurm.py --cluster "${CLUSTER:-$cluster}" --tasks "$tasks" \
         --time "${TIME:-16:00:00}" --runs "${RUNS:-30}" --force \
         --entry src/rtu_ppo.py -e "$dir/$agent.json"
 done
